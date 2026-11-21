@@ -270,13 +270,19 @@ class DeclinedTests(ContinuationCase):
         declined = self.assert_declined(self.go(task_id), "budget")
         self.assertEqual((declined["budget"]["scope"], declined["budget"]["unit"]), ("phase", "provider_calls"))
 
-    def test_one_automatic_continuation_per_step_then_a_resume_is_an_ordinary_call(self):
+    def test_two_calls_that_leave_the_files_unchanged_stop_the_step_then_a_resume_is_an_ordinary_call(self):
+        # Step 12 replaced the one-per-step bound: the third call of a deep step is admitted by its budget, and not
+        # started because both calls reached the turn limit without changing the files (`execution.IDLE_CALLS`).
         self.configure(execution={**ADAPTIVE, "profile": "deep_autonomous"})  # three calls per developer step
         task_id, path = self.task()
         self.cli.plan({"max_turns": True, "turns": 41}, {"max_turns": True, "turns": 41})
         state = self.go(task_id)
-        declined = self.assert_declined(state, "limit_reached", calls=2, started=1)
+        declined = self.assert_declined(state, "idle_calls", calls=2, started=1)
         self.assertEqual((declined["after"], declined["made"]), ("CX-0002", 1))
+        self.assertEqual({key: declined["adaptive"][key] for key in ("course", "reason", "progress", "basis", "idle",
+                                                                      "threshold")},
+                         {"course": "PAUSE_STAGNATION", "reason": "idle_calls", "progress": "NO_VERIFIED_PROGRESS",
+                          "basis": "OBSERVED", "idle": 2, "threshold": 2})
         resumed = self.go(task_id)  # the user's Resume: one more call, not automatic, with the step's full limits
         self.assertEqual(resumed["status"], "done", resumed.get("last_error"))
         self.assertEqual([self.turns(call) for call in self.cli.calls if call["role"] == "developer"], ["50", "50", "50"])
@@ -517,8 +523,9 @@ class NextCallTests(unittest.TestCase):
             (called(stepped(phase=Phase.REVIEW)), Declined.NOT_AN_UNUSABLE_ANSWER),
             (called(stepped(), draft="test-draft-01"), Declined.TEST_REQUEST),
             (called(stepped(), termination=Termination.UNVERIFIED), Declined.NOT_SETTLED),
+            # Step 12: after a continuation, a developer call whose effect on the files was not measured.
             (called(called(stepped(step={**STEP, Unit.PROVIDER_CALLS: 3}), turns=10, continuation=ContinuationMode.CHECKPOINT_RESUME,
-                           call=CALL), turns=10), Declined.LIMIT_REACHED),
+                           call=CALL), turns=10), Declined.FILES_NOT_MEASURED),
             (called(stepped(step={**STEP, Unit.PROVIDER_CALLS: 1})), Declined.BUDGET),
         )
         for record, reason in cases:

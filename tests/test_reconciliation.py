@@ -307,18 +307,22 @@ class ContinuationAfterACrashTests(ReconciliationCase):
         # Two calls in all: the first and the continuation, at the size the budgets admitted, never a full one.
         self.assertEqual([self.turns(call) for call in self.cli.calls], ["40", "39"])
         started = [entry for entry in state["history"] if entry["event"] == "continuation_started"]
-        self.assertEqual([(entry["attempt"], entry["after"], entry.get("resumed")) for entry in started],
-                         [("CX-0002", "CX-0001", None), ("CX-0003", "CX-0001", True)])
+        # The one that never started is not counted as made: both are the step's first continuation.
+        self.assertEqual([(entry["attempt"], entry["after"], entry.get("resumed"), entry["continuation"])
+                          for entry in started],
+                         [("CX-0002", "CX-0001", None, 1), ("CX-0003", "CX-0001", True, 1)])
         self.assertEqual(self.calls_charged(state), 2)  # the one that never started charged no call
         self.assertIn(BRIEF, self.prompt(path, 3))
 
-    def test_the_bound_of_one_continuation_per_step_still_holds(self):
+    def test_the_step_budget_still_bounds_a_continuation_carried_out_at_a_resume(self):
+        # Since Step 12 no constant bounds a developer's continuations: the standard step's two calls do.
         task_id, path = self.task()
         self.cli.plan({"max_turns": True, "turns": 41})
         self.lose_the_continuation(task_id)
         self.cli.plan({"max_turns": True, "turns": 39})
         state = self.go(task_id)
-        self.assert_declined(state, "limit_reached", calls=2, started=2)
+        declined = self.assert_declined(state, "budget", calls=2, started=2)
+        self.assertEqual((declined["budget"]["scope"], declined["budget"]["unit"]), ("phase", "provider_calls"))
 
     def test_a_continuation_due_at_a_resume_is_admitted_at_its_size(self):
         # The step's budget can no longer take a full call (80 turns, 41 used: 39 left), only the continuation.

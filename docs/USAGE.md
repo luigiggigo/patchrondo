@@ -917,7 +917,9 @@ recorded (since November 8, 2026):
   2026).** With `"adaptive": true` and `continuation.checkpoint_resume`
   left `true`, as bound to the task, a developer call that ends with
   Claude's own turn limit (`error_max_turns` in the CLI's final result) is
-  followed at once by **one** new call of the same step: same iteration,
+  followed at once by a new call of the same step (as many as the step's
+  budget admits while the calls keep changing the files: two calls in all
+  for a standard step, three for a deep one): same iteration,
   same `develop` phase, same provider, model, tools, sandbox and frozen
   settings, a new attempt ID and folder, and a prompt that ends with a
   checkpoint brief of the work so far (what is verified, observed,
@@ -929,9 +931,11 @@ recorded (since November 8, 2026):
   lowered the same way to the seconds the step and the task have left. What
   was charged stays as it was. No continuation follows, and the task pauses
   with `max_turns` as before, its message saying why, when: the step already
-  made its one automatic continuation (a temporary bound until progress can
-  be measured); the budgets have no call, no turn or fewer than 60 seconds
-  left; a call of the step was released (what it did is unknown); the call
+  made two calls in a row that each reached the turn limit and left the
+  files unchanged, or, after a continuation, a call whose effect on the
+  files could not be measured (since November 11, 2026: before, one
+  continuation per step was the bound); the budgets have no call, no turn
+  or fewer than 60 seconds left; a call of the step was released (what it did is unknown); the call
   did not end by itself; nothing showed that every process it started was
   held by a process group (POSIX, WSL2) or a job object and had ended,
   everything it started included, when the call returned; the CLI left
@@ -971,7 +975,7 @@ recorded (since November 8, 2026):
   interruption or an error. No continuation follows, and the task pauses
   with the answer's failure (`invalid_review`, `empty_output` or
   `invalid_output`) as before, its message saying why, when: the step
-  already made its one automatic continuation; the budgets have too little
+  already made its one new review; the budgets have too little
   left; a call of the step was released; the reviewer call changed the
   files, or they changed after it (a Resume then runs the tests again first);
   on native Windows, where no automatic continuation starts; a process file
@@ -1079,7 +1083,28 @@ recorded (since November 8, 2026):
   `continuation` and `no_progress_windows` (1-10) are optional, with the
   defaults above. `adaptive: true` with `checkpoint_resume: true` turns on
   the automatic continuations of the developer and of the reviewer
-  described above; `no_progress_windows` is not applied yet.
+  described above. Since November 11, 2026 `adaptive: true` also pauses a
+  task between two iterations when `no_progress_windows` iterations in a
+  row were verified without any verified progress (`no_progress`), or when
+  something that passed fails on the files now (`regression`): see
+  "Iterations without verified progress" below.
+- **Iterations without verified progress** (`adaptive: true`, since
+  November 11, 2026). Each iteration's checks and review are compared with
+  what was on record when its developer started. Verified progress (a
+  check that passes for the first time or passes again after failing, a
+  criterion newly verified, a finding resolved by a record) starts the
+  count again; changed files, an answer, an approval or a passing check
+  that passed before are not progress. An iteration that was verified and
+  showed none adds one to the count; one that could not be judged (no
+  check or review on these files, a file that could not be fingerprinted,
+  a record that could not be read, records that disagree, an agent call
+  whose effects are unknown) adds nothing and resets nothing. When the
+  count reaches `no_progress_windows` the task pauses with `no_progress`
+  before the next iteration, naming the iterations and the findings
+  reported in each; when something that passed fails on the files now it
+  pauses with `regression`, naming the records. Neither is a verdict on
+  the code: Resume starts the next iteration and keeps the count. The
+  history has a `progress_window` event for each iteration.
 - `native_resume` is `"off"` (the default) or, since November 10, 2026,
   `"probe_then_use"`, which needs `checkpoint_resume: true`. With it, an
   automatic continuation goes on in the session of the call it follows

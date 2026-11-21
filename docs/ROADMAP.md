@@ -47,10 +47,17 @@ Progress signals implemented on November 11, 2026, as Step 11 of the Phase
 D1 of the [audit](PHASE_2_5_AUDIT.md)): `progress.py` reads a task's
 fingerprint, ledger, criteria, findings and attempts and says, with its
 basis, whether a window established verified progress, observed activity,
-no verified progress, a regression or nothing reliable. Nothing reads the
-signals yet: stagnation detection and any decision taken from them are
-planned, not implemented. See
+no verified progress, a regression or nothing reliable. See
 [architecture section 20](ARCHITECTURE.md#progress-signals-step-11).
+
+Stagnation control implemented on November 11, 2026, as Step 12 of the same
+plan: for a task bound to an adaptive execution policy, `adaptive.py` counts
+iterations verified without verified progress and pauses at
+`no_progress_windows`, pauses on a regression that records show, and lets a
+developer's step go on after its turn limit while its calls change the files
+and its budget admits them. It changes no strategy, budget, model or
+permission (Phase 3 and the Execution Center remain planned). See
+[architecture section 20](ARCHITECTURE.md#adaptive-decision-policy-step-12).
 
 ## Separate proposal — 0.35 Evidence Engine
 

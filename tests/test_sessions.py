@@ -469,14 +469,16 @@ class RecordTests(unittest.TestCase):
         with self.assertRaises(InvalidRecord):
             native.step.last.end(AttemptOutcome.COMPLETED, ended_at=item.started_at, elapsed_seconds=1,
                                  termination=Termination.EXITED, session="S-" + "1" * 24)
-        # One continuation per step, native or not.
+        # A native resume is a continuation like any other (`made`). Since Step 12 the bound of one per step is the
+        # developer's budget and the activity of its calls: after a continuation, a call whose effect on the files was
+        # not measured (none is, in this record) is not continued.
         finished = ended(native)
         self.assertEqual(execution.next_call(replace(finished, policy=None)).declined,
                          execution.Declined.POLICY_UNBOUND)
         policy = {"enabled": True, "profile": "standard", "adaptive": True,
                   "continuation": {"native_resume": "probe_then_use"}}
-        self.assertEqual(execution.next_call(replace(finished, policy=policy)).declined,
-                         execution.Declined.LIMIT_REACHED)
+        decided = execution.next_call(replace(finished, policy=policy))
+        self.assertEqual((decided.declined, decided.made), (execution.Declined.FILES_NOT_MEASURED, 1))
 
     def test_a_native_resume_that_never_started_leaves_the_call_it_follows_last(self):
         record, _ = opened().new_attempt(started_at="2026-11-10T10:00:00+00:00")

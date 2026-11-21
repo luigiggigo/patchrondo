@@ -1,4 +1,4 @@
-"""Records of agent execution: the data contracts of Phase 2.5, Adaptive Agent Execution (Steps 01-08).
+"""Records of agent execution: the data contracts of Phase 2.5, Adaptive Agent Execution (Steps 01-12).
 
 It defines what `core.run_task` saves and reads under `state["execution"]`,
 the optional `execution` section of a project's configuration and the limits
@@ -23,6 +23,11 @@ Since Step 10 a task whose policy asks for native resume
 continuations, how it was made (`ResumeChoice`): a native resume of the
 followed call's session (`NATIVE_RESUME`), or a checkpoint resume and why
 not natively. `sessions.select` decides; nothing here starts a call.
+Since Step 12 the developer is no longer held to one continuation per step:
+it is continued while its budgets admit a call and its calls change the
+files (`call_activity`, `idle_calls`), and the reviewer to one new review
+(`REVIEW_CONTINUATIONS`). The count of iterations without verified progress
+is `adaptive.py`'s.
 
 Units of work, from the largest:
 
@@ -263,7 +268,9 @@ ENGINE_KINDS = frozenset({"tests_disabled", "verification_error", "verification_
                           # Step 05.1: a recorded task whose record is missing, or whose policy is not known.
                           "execution_record_missing", "execution_policy_missing",
                           # Step 09: an uncertain attempt was found ended and reconciled; the user resumes.
-                          "attempt_reconciled"})
+                          "attempt_reconciled",
+                          # Step 12: at the end of an iteration, before the next one starts (`adaptive.py`).
+                          "no_progress", "regression", "adaptive_unreadable"})
 
 
 def outcome_for_failure(kind) -> AttemptOutcome | None:
@@ -1352,10 +1359,15 @@ class ExecutionRecord:
 # `next_call` decides from the record alone; `core._continued` adds what only the run can see (how the previous call's
 # processes were held, the brief, the files, the environment check).
 
-# The temporary bound of Steps 07-08: automatic continuations of one step, whatever its budgets allow. Without a
-# measure of progress (Steps 11-12), a provider that keeps ending the same way must not use up a step's calls one after
-# the other. Step 12 replaces this constant with its policy; the budgets still apply below it.
-AUTOMATIC_CONTINUATIONS = 1
+# Step 12 replaced the temporary bound of Steps 07-08 (one automatic continuation per step) with two rules. A review
+# step still makes at most one new review after an answer it could not use (`REVIEW_CONTINUATIONS`). A developer
+# step is continued while its budgets admit a call (`sized_call`) and its calls keep changing the files: it is not
+# continued after `IDLE_CALLS` calls in a row that each reached the turn limit and left the files as they found them
+# (`Declined.IDLE_CALLS`), nor, once a continuation was made, after a call whose effect on the files PatchRondo could
+# not measure (`Declined.FILES_NOT_MEASURED`). Changed files are activity, never verified progress: they only keep a
+# step that the budgets already admit from being cut short. The budgets stay the upper bound, never a target.
+REVIEW_CONTINUATIONS = 1
+IDLE_CALLS = 2
 # The fewest seconds a continuation is started with (or the step's timeout, when lower): with less it could do nothing.
 CONTINUATION_SECONDS = 60
 # The ending a continuation may follow, by phase: the outcome and the failure kinds the CLI's final result and the
@@ -1379,7 +1391,7 @@ class Declined(StrEnum):
     NOT_SETTLED = "not_settled"                      # the call did not end by itself (`Termination.EXITED`)
     RELEASED_ATTEMPT = "released_attempt"            # a call of the step was released by the user: its effects are unknown
     WORKSPACE_CHANGED = "workspace_changed"          # a review call changed the files, or they could not be compared
-    LIMIT_REACHED = "limit_reached"                  # `AUTOMATIC_CONTINUATIONS` of the step were made
+    LIMIT_REACHED = "limit_reached"                  # the review step made its `REVIEW_CONTINUATIONS`
     BUDGET = "budget"                                # no call fits what the budgets have left (`sized_call`)
     RECONCILED_ATTEMPT = "reconciled_attempt"        # Step 09: a call of the step was reconciled; its effects are unknown
     # Decided by `core._next_call` from what the run observed.
@@ -1388,6 +1400,9 @@ class Declined(StrEnum):
     # Step 09.
     DESCENDANTS_LEFT = "descendants_left"            # the CLI exited while processes it started still ran (now stopped)
     WINDOWS_NOT_VALIDATED = "windows_not_validated"  # a real CLI on native Windows: not validated with real providers
+    # Step 12: the developer's calls, as PatchRondo measured the files before and after each (`call_activity`).
+    IDLE_CALLS = "idle_calls"                        # `IDLE_CALLS` calls in a row reached the turn limit, files unchanged
+    FILES_NOT_MEASURED = "files_not_measured"        # after a continuation, a call whose effect on the files is unknown
 
 
 NOT_OPTED_IN = frozenset({Declined.NOT_A_TURN_LIMIT, Declined.NOT_AN_UNUSABLE_ANSWER, Declined.POLICY_UNBOUND,
@@ -1440,11 +1455,14 @@ def next_call(record: ExecutionRecord) -> NextCall:
     tests and ended by itself (`Termination.EXITED`); no call of the step was
     released by the user; for a review, the call left the files as it found
     them, both fingerprints known (a reviewer is read only, and a second
-    review must be of the files the first was asked about); fewer than
-    `AUTOMATIC_CONTINUATIONS` continuations were made in the step; and a call
-    fits what the budgets have left (`sized_call`: Claude turns only for
-    Claude, calls and seconds for every provider). The first condition that
-    does not hold is the reason.
+    review must be of the files the first was asked about); for a review,
+    fewer than `REVIEW_CONTINUATIONS` new reviews were made in the step; a
+    call fits what the budgets have left (`sized_call`: Claude turns only
+    for Claude, calls and seconds for every provider); and, for the
+    developer (Step 12), its last `IDLE_CALLS` calls did not all reach the
+    turn limit with the files unchanged (`idle_calls`), and once a
+    continuation was made, the last call's effect on the files was measured.
+    The first condition that does not hold is the reason.
 
     Since Step 09 the call followed is the step's last call (`last_call`): a
     continuation that was saved and never started a process made no call, is
@@ -1481,12 +1499,66 @@ def next_call(record: ExecutionRecord) -> NextCall:
         return NextCall(trigger, declined=Declined.RECONCILED_ATTEMPT, made=made)
     if step.phase is Phase.REVIEW and (last.workspace_before is None or last.workspace_after != last.workspace_before):
         return NextCall(trigger, declined=Declined.WORKSPACE_CHANGED, made=made)
-    if made >= AUTOMATIC_CONTINUATIONS:
+    if step.phase is Phase.REVIEW and made >= REVIEW_CONTINUATIONS:
         return NextCall(trigger, declined=Declined.LIMIT_REACHED, made=made)
     call, refusal = record.sized_call()
     if call is None:
         return NextCall(trigger, declined=Declined.BUDGET, refusal=refusal, made=made)
+    if step.phase is Phase.DEVELOP:
+        # Step 12, after every limit above: the adaptive rule may only refuse a call they admit, never allow one more.
+        activity = call_activity(step)
+        if activity[-1] is Activity.NOT_MEASURED and made >= 1:
+            return NextCall(trigger, declined=Declined.FILES_NOT_MEASURED, made=made)
+        if idle_calls(step) >= IDLE_CALLS:
+            return NextCall(trigger, declined=Declined.IDLE_CALLS, made=made)
     return NextCall(trigger, call=call, made=made)
+
+
+class Activity(StrEnum):
+    """What a call did to the files, as PatchRondo measured them before and after it (`workspace_before`/`_after`).
+
+    Observed, never verified: files that changed say nothing about whether
+    anything improved, and files that did not change say nothing about why.
+    """
+    CHANGED = "changed"
+    UNCHANGED = "unchanged"
+    NOT_MEASURED = "not_measured"  # a fingerprint before or after the call is missing
+
+
+def _calls(step: StepExecution) -> tuple[AttemptRecord, ...]:
+    """The calls of a step that ran: no request for tests, no continuation that never started a process."""
+    return tuple(item for item in step.attempts if item.draft is None
+                 and not (item.continuation is not ContinuationMode.NONE and item.termination is Termination.NOT_STARTED))
+
+
+def call_activity(step: StepExecution) -> tuple[Activity, ...]:
+    """The activity of each call of `step` that ran, in order. Pure: reads the step's records only."""
+    found = []
+    for item in _calls(step):
+        if item.workspace_before is None or item.workspace_after is None:
+            found.append(Activity.NOT_MEASURED)
+        else:
+            found.append(Activity.CHANGED if item.workspace_before != item.workspace_after else Activity.UNCHANGED)
+    return tuple(found)
+
+
+def idle_calls(step: StepExecution) -> int:
+    """How many of the step's last calls, in a row, reached Claude's turn limit and left the files unchanged."""
+    count = 0
+    for item, activity in zip(reversed(_calls(step)), reversed(call_activity(step))):
+        if item.outcome is not AttemptOutcome.TURN_LIMIT_REACHED or activity is not Activity.UNCHANGED:
+            break
+        count += 1
+    return count
+
+
+def continuation_bound(step: StepExecution) -> int | None:
+    """The most automatic continuations `step` may make: one new review, or what its call budget leaves after its
+    first call. A bound shown to people, never a target; each continuation is still admitted by `next_call`."""
+    if step.phase is Phase.REVIEW:
+        return REVIEW_CONTINUATIONS
+    line = step.budget.line(Unit.PROVIDER_CALLS)
+    return None if line is None or line.limit is None else max(0, line.limit - 1)
 
 
 # --- reading and writing --------------------------------------------------------------------------------------
@@ -1558,9 +1630,10 @@ def dumps(record) -> str:
 # on. Its call limits and budgets apply to each step that first starts while it is enabled, frozen with that step
 # (Steps 04-05). Since Step 07 `adaptive: true` with `continuation.checkpoint_resume: true`, as bound to a task, lets
 # a developer call that reached Claude's turn limit be followed at once by one continuation (`next_call`), and since
-# Step 08 a reviewer call whose answer could not be used as a review;
-# `no_progress_windows` is not applied by this version. It is read from the project's configuration only: a task
-# cannot override it, and there is no global level.
+# Step 08 a reviewer call whose answer could not be used as a review. Since Step 12 an adaptive task pauses when
+# `no_progress_windows` iterations in a row were verified without any verified progress (`adaptive.py`). Like every
+# other value it is read from the project's configuration and bound to the task with its policy: a task cannot
+# override it, and there is no global level.
 
 class InvalidSettings(ValueError):
     """An `execution` section this version cannot use. The configuration is refused; nothing is repaired or defaulted."""

@@ -1663,6 +1663,55 @@ them, and no run, pause, event, record or page changes.
   `tests/test_execution.py` names the new reader. 21 new mutation
   protections (`progress:`, 543 in all).
 
+### Adaptive Execution: decision policy and stagnation control — November 11, 2026
+
+Phase 2.5, Adaptive Agent Execution (the user's Step 12), the second part of
+the roadmap's Progress & Stagnation Detection. Only for a task bound to a
+policy with `adaptive: true`; every other task runs, pauses and records as
+before.
+
+- **`adaptive.py`.** Pure: typed courses (`CONTINUE_ALLOWED`,
+  `PAUSE_STAGNATION`, `PAUSE_REGRESSION`, `DEFER_UNVERIFIED`,
+  `PAUSE_UNCERTAIN`, `NO_ADAPTIVE_ACTION`, distinct from the gate's
+  actions), a `Ruling` with fixed reasons, the task and iteration, the
+  signal and basis it rests on, the count and threshold, references and the
+  budgets left. Every earlier layer (lock, uncertain or released attempts,
+  frozen policy, budgets, the endings that may be followed, quota recovery,
+  the brief, the process tree and D4, the environment check, the gate)
+  decides first; the policy only refuses.
+- **The developer's continuations.** The temporary bound of one automatic
+  continuation per step is replaced for the developer: a step goes on while
+  its budget admits a call and its calls change the files, and stops after
+  two calls in a row that reached the turn limit with the files unchanged
+  (`idle_calls`, observed, never called verified) or, after a continuation,
+  a call whose effect on the files is unknown (`files_not_measured`). The
+  profiles stay upper bounds (two calls per standard developer step, three
+  per deep one); limits are only lowered. The reviewer keeps one new review
+  after an unusable answer.
+- **Windows of iterations.** Each iteration is assessed with
+  `progress.assess` from a start kept in the task's state
+  (`progress.Baseline`, restored only when the ledger's hash chain shows it
+  continues) and the developer step's calls kept before the review step
+  begins. A window counts only when it was verified on the files at its end
+  and nothing it relies on is unknown. Verified progress starts the count
+  again; at `no_progress_windows` (default 2) the task pauses with
+  `no_progress`, and a regression pauses it with `regression`, once,
+  between two iterations, saved in one write with the window and the next
+  iteration. Resume starts that iteration with the count kept.
+- **State and history.** `state["adaptive"]` (schema 1, read strictly;
+  unreadable or newer: `adaptive_unreadable`, kept, idempotent Resume), the
+  `progress_window` event, `adaptive` in `last_error`, `task_paused`,
+  `continuation_started` and `continuation_declined`; codes, counts, IDs and
+  fingerprints cut to 16 characters only. The report and the task page word
+  them.
+- Tests: `tests/test_adaptive.py` (51). Changed to the new rule: one test of
+  `test_auto_continuation` and one of its decision cases, two of
+  `test_reconciliation` (the budget bounds a continuation carried out at a
+  Resume, which is numbered as the step's first), the native-resume count of `test_sessions`, and the
+  structure tests of `test_progress` and `test_execution`. 17 new mutation
+  protections (`adaptive:`, 560 in all), one repointed at the reviewer's
+  bound.
+
 ### Documentation alignment — October 17, 2026
 
 - Group Phase 1 under 0.3.0 in development, preserving all dated entries,

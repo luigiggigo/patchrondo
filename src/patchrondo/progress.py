@@ -4,7 +4,9 @@ A window runs from one observation of a task to a later one of the same
 task and iteration: before and after a call of a step, or from the start of
 an iteration to the end of its test stage or its review. This module says
 what was established in between, and how reliably, from what PatchRondo
-already keeps. It keeps no record of its own.
+already keeps. It keeps no record of its own: since Step 12 the adaptive
+policy keeps the start of an iteration's window (`Baseline`) in the task's
+state, and this module only says what that start holds and restores it.
 
 Two layers, as in `continuation.py`:
 
@@ -42,17 +44,18 @@ regressed.
 
 Signals decide nothing. Nothing here stops, retries, continues, approves or
 completes a task, changes a budget, an attempt, a finding, a criterion or
-the ledger, or is read by the gate (`gate.py`) or by `core._complete`. Step
-12 may read them; until then nothing does.
+the ledger, or is read by the gate (`gate.py`) or by `core._complete`.
+Since Step 12 the adaptive policy (`adaptive.py`) reads them, and decides
+there what they change.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 import subprocess
 
-from . import acceptance as criteria, evidence, execution, findings as reviews, gitops, provenance
+from . import acceptance as criteria, evidence, execution, findings as reviews, gitops, history, provenance
 from .continuation import Trust
 
 VERSION = 1
@@ -276,6 +279,19 @@ class Observation:
 
     def record(self, identifier: str) -> RecordFact | None:
         return next((item for item in self.records if item.id == identifier), None)
+
+    def with_calls(self, calls: tuple[AttemptFact, ...]) -> "Observation":
+        """This observation with the calls of an earlier step of its window, kept when they left the execution record.
+
+        A window of an iteration spans its developer's step and its
+        reviewer's; the record keeps the current step only (Step 12). Without
+        them `assess` names them `ATTEMPTS_NOT_ON_RECORD`, as it must for
+        calls nothing describes.
+        """
+        if self.attempts is None or not calls:
+            return self
+        known = {item.id for item in self.attempts}
+        return replace(self, attempts=tuple(item for item in calls if item.id not in known) + self.attempts)
 
 
 # --- what an assessment holds ----------------------------------------------------------------------------------
@@ -631,9 +647,12 @@ def assess(start: Observation, end: Observation) -> Assessment:
 
 @dataclass(frozen=True)
 class Series:
-    """Consecutive windows of one task, in order. What Step 12 may compare with `execution.no_progress_windows`.
+    """Consecutive windows of one task, in order: counts only.
 
-    Nothing here applies that setting: the counts are only read.
+    Nothing here applies `execution.no_progress_windows`. Step 12 counts
+    windows of iterations kept between runs, and only those that are
+    eligible (`adaptive.summarize`), which a series of assessments in memory
+    cannot hold.
     """
     windows: tuple[Assessment, ...]
 
@@ -680,6 +699,82 @@ class Series:
         return tuple(sorted(set.intersection(*sets)))
 
 
+# --- the start of a window, kept between runs (Step 12) ----------------------------------------------------------
+
+def _event_number(identifier: str | None) -> int | None:
+    match = history.EVENT_ID.fullmatch(identifier) if isinstance(identifier, str) else None
+    return int(match.group(1)) if match else None
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """The start of a window, kept so that a later run can still assess it: what `assess` reads of an observation.
+
+    A window of one iteration can outlive the run that began it (a pause, a
+    crash, a Resume). Its start is kept without a copy of the ledger's
+    records: the ledger at the end holds them, unchanged, when it continues
+    the one the start read, which the hash chain shows (`restore`). Kept are
+    the boundary, the presence of each source, how many records the start
+    trusted, which of them applied to the files then (`Observation.applies`),
+    the criteria and findings as they were judged, the attempts that had
+    ended and the last workflow event. No agent text, session or process.
+    """
+    boundary: Boundary
+    sources: tuple[SourceState, ...]
+    trusted: int                                  # records the start trusted, from the first one
+    applied: tuple[str, ...]                      # records that applied to the files at the start
+    criteria: tuple[CriterionFact, ...] | None
+    findings: tuple[FindingFact, ...] | None
+    settled: tuple[str, ...] | None               # attempts of the current step that had ended; None without a record
+    last_event: str | None                        # the last workflow event at the start
+
+    @classmethod
+    def of(cls, seen: Observation) -> "Baseline":
+        trusted = 0
+        for item in seen.records:
+            if not item.trusted:
+                break
+            trusted += 1
+        events = [item.id for item in seen.events if _event_number(item.id) is not None]
+        return cls(seen.boundary, seen.sources, trusted, tuple(item.id for item in seen.records if seen.applies(item)),
+                   seen.criteria, seen.findings,
+                   None if seen.attempts is None else tuple(item.id for item in seen.attempts if item.ended),
+                   events[-1] if events else None)
+
+    def restore(self, end: Observation) -> Observation | None:
+        """The observation this baseline was taken from, as `assess` reads it, from the records `end` still holds.
+
+        None when that cannot be told, never a guess: `end` is of another
+        task, the start did not trust its whole ledger, or the ledger at the
+        end does not hold the start's records as the start read them (fewer
+        records, or another hash where the start's last record was). A record
+        the start trusted that the end no longer trusts is left for `assess`
+        to find (`LEDGER_DISCONTINUOUS`). Records that did not apply to the
+        files at the start are restored as judged `UNKNOWN`: nothing that
+        `assess` reads depends on more than whether they applied.
+        """
+        boundary = self.boundary
+        count = boundary.ledger_records
+        if end.boundary.task_id != boundary.task_id or count > len(end.records) or self.trusted != count:
+            return None
+        if count and (not boundary.ledger_head or end.records[count - 1].digest != boundary.ledger_head):
+            return None
+        prefix = end.records[:count]
+        applied = set(self.applied)
+        if not applied <= {item.id for item in prefix}:
+            return None
+        records = tuple(replace(item, trusted=True, counts=True, validity=str(provenance.Validity.VALID), causes=())
+                        if item.id in applied else
+                        replace(item, trusted=True, validity=str(provenance.Validity.UNKNOWN), causes=())
+                        for item in prefix)
+        last = _event_number(self.last_event)
+        events = () if last is None else tuple(item for item in end.events
+                                               if (_event_number(item.id) or last + 1) <= last)
+        settled = None if self.settled is None else set(self.settled)
+        attempts = None if settled is None else tuple(item for item in end.attempts or () if item.id in settled)
+        return Observation(boundary, self.sources, records, self.criteria, self.findings, attempts, events)
+
+
 # --- observe -----------------------------------------------------------------------------------------------------
 
 def _fingerprint(workspace: Path) -> str | None:
@@ -695,6 +790,14 @@ def _text(value) -> str | None:
 
 def _names(value) -> tuple[str, ...]:
     return tuple(item for item in value if isinstance(item, str)) if isinstance(value, list) else ()
+
+
+def attempt_facts(step: "execution.StepExecution") -> tuple[AttemptFact, ...]:
+    """The attempts of a step as an observation holds them: no session, no time, no process."""
+    return tuple(AttemptFact(item.attempt_id, item.number, str(item.phase), str(item.outcome) if item.outcome else None,
+                             item.failure_kind, str(item.termination) if item.termination else None, item.ended,
+                             item.uncertain, item.draft is not None, item.workspace_before, item.workspace_after)
+                 for item in step.attempts)
 
 
 def observe(task_path: Path, state: dict, workspace: Path, *, cfg: dict | None = None,
@@ -736,13 +839,8 @@ def observe(task_path: Path, state: dict, workspace: Path, *, cfg: dict | None =
             sources[Source.EXECUTION] = Presence.PRESENT
     if record is not None:
         made = record.next_attempt - 1
-        step = record.step.attempts if record.step is not None else ()
-        last = step[-1].attempt_id if step else None
-        attempts = tuple(AttemptFact(item.attempt_id, item.number, str(item.phase),
-                                     str(item.outcome) if item.outcome else None, item.failure_kind,
-                                     str(item.termination) if item.termination else None, item.ended, item.uncertain,
-                                     item.draft is not None, item.workspace_before, item.workspace_after)
-                         for item in step)
+        attempts = attempt_facts(record.step) if record.step is not None else ()
+        last = attempts[-1].id if attempts else None
 
     try:
         accepted = criteria.Acceptance.load(state)

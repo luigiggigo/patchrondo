@@ -3180,8 +3180,9 @@ the call was not a request for tests
 no call of the step was released by the user (`RELEASED_ATTEMPT`: its
 effects are unknown, so nothing that could repeat them starts automatically);
 fewer than `AUTOMATIC_CONTINUATIONS` (1) continuations were made in the step
-(`LIMIT_REACHED`, a temporary bound that Step 12's stagnation policy is to
-replace); and a call fits what the budgets have left (`BUDGET`). The first
+(`LIMIT_REACHED`, a temporary bound; Step 12 replaced it for the developer, see
+"Adaptive decision policy (Step 12)"); and a call fits what the budgets have
+left (`BUDGET`). The first
 four reasons are `NOT_OPTED_IN`: nothing is recorded for them.
 `core._next_call` then adds what only the run saw: the call that failed is
 the one just started (`held["attempt"]`), a process group or a job object
@@ -3227,7 +3228,8 @@ after every instruction (`Brief.section` for this task, iteration and
 role); the brief tells the developer to read the files first, not to assume
 that what the previous call began finished, and not to repeat an action
 outside the worktree whose outcome is unknown. When the continuation also
-ends with the turn limit, `_next_call` decides again (`LIMIT_REACHED`).
+ends with the turn limit, `_next_call` decides again (`LIMIT_REACHED` until
+Step 12; since then the budgets and the calls' activity decide).
 `iteration` and `max_iterations` are not touched; the tests, the review and
 the gate follow the developer's final answer exactly once, as before.
 
@@ -3474,9 +3476,10 @@ call it would be (`_refusal`), and `core._resumed` carries it out through
 `_next_call(…, resumed=True)` with every condition checked again, the brief
 included: `continuation_started` says `resumed: true`. When a condition no
 longer holds, nothing is recorded and the run makes the step's ordinary
-call, as before. The bound of one continuation per step and the sizing of
-`sized_call` are unchanged: a budget-sized continuation is never replaced
-by a full-size call.
+call, as before. The bound of one continuation per step (since Step 12: the
+reviewer's one new review, and the developer's budgets and activity) and the
+sizing of `sized_call` are unchanged: a budget-sized continuation is never
+replaced by a full-size call.
 
 **Supervision** (`process.execute(supervise=True)`, passed by
 `OfficialCLI._step` with `launch` for every recorded call, unless
@@ -3628,7 +3631,8 @@ version or executable than the one that made the session),
 command could not be built: `_native` builds it once without starting
 anything). Every condition of a continuation still holds first: the
 opt-in, the one-per-step bound (`AUTOMATIC_CONTINUATIONS`, which now counts
-native resumes too), the budgets and `sized_call`, the process tree (D4,
+native resumes too; since Step 12 the rules that replaced it count them the
+same way), the budgets and `sized_call`, the process tree (D4,
 `WINDOWS_REAL_CONTINUATION`), no released or reconciled call, the workspace
 of a review, the brief, the environment check. Quota, timeouts,
 interruptions and errors are never continued, natively or not.
@@ -3687,9 +3691,9 @@ summarized; what the provider keeps in it is the provider's.
 November 11, 2026. `progress.py` says what an observation window of a task
 established, and how reliably, from records PatchRondo already keeps. It is
 the first part of the roadmap's Progress & Stagnation Detection (decision D1
-of the [audit](PHASE_2_5_AUDIT.md)): signals only. Nothing reads them yet;
-no stop, retry, continuation, approval or completion depends on them, and
-`no_progress_windows` is not applied. Step 12 decides what they change.
+of the [audit](PHASE_2_5_AUDIT.md)): signals only. As Step 11 left it,
+nothing read them; since Step 12 the adaptive policy does, below, and the
+signals themselves still decide nothing.
 
 **Two layers.** `observe(task_path, state, workspace, cfg=…, fingerprint=…)`
 reads the saved state, the evidence ledger and the fingerprint of the files
@@ -3780,5 +3784,145 @@ call that succeeded are not looked at.
   and series, determinism; the adapter on a task run to its approval and a
   developer at its turn limit, observed from inside the run with the
   emulated CLI, a legacy task with a ledger only, corrupt and missing
-  sources, unknown usage; nothing written, started or charged; nothing
-  imports the module). 21 mutation protections (`progress:`).
+  sources, unknown usage; nothing written, started or charged; since Step
+  12, only `adaptive.py` and `core.py` import the module). 21 mutation
+  protections (`progress:`).
+
+### Adaptive decision policy (Step 12)
+
+November 11, 2026. `adaptive.py` turns the progress signals into a course of
+the workflow, for a task bound to a policy with `adaptive: true` (schema 2,
+`adaptive.threshold_of`), at two points only. It is pure: it reads no file,
+starts nothing and writes nothing; `core.py` saves what it returns. A task
+without that policy (no `execution` section, `adaptive` off, a schema-1
+record) gets no key, no event and no decision of it: `DECIDED` holds.
+
+**Courses** (`adaptive.Course`, not `gate.Action`): `CONTINUE_ALLOWED`,
+`PAUSE_STAGNATION`, `PAUSE_REGRESSION`, `DEFER_UNVERIFIED` (progress cannot
+be established yet: the workflow goes on and nothing is counted),
+`PAUSE_UNCERTAIN`, `NO_ADAPTIVE_ACTION`. A `Ruling` names its course, a
+fixed reason (`adaptive.Reason`), the task and iteration, the state of
+progress it rests on (`progress.Signal`) with its basis (`VERIFIED`,
+`OBSERVED`, `UNKNOWN`), the threshold and count, the iterations of the
+count, the records, findings or attempts it rests on, the findings reported
+in every window of the count, what each limited budget line has left, and
+fixed words of recommendation. `brief()` keeps codes, counts and IDs: no
+fingerprint, path, session, PID or agent text.
+
+**Precedence.** Every earlier layer decides first and the policy may only
+refuse what they allow, never allow what they refused: the task lock and an
+explicit stop; uncertain, released and reconciled attempts and their
+reconciliation (Step 09); the frozen policy, settings and permissions; the
+call, step and task budgets (Step 05); the ending a continuation may follow
+(`execution.FOLLOWED`: quota, timeouts, interruptions, errors are never
+followed); quota recovery (`recovery`, untouched); checkpoint and evidence
+validity (the brief, the process tree and D4, the environment check, the
+gate). Only then the policy.
+
+**A developer's calls in one step.** `execution.next_call` keeps every rule
+of Steps 07-10 and their order, and no longer holds the developer to one
+continuation (`AUTOMATIC_CONTINUATIONS` is gone). After the budgets admit a
+call (`sized_call`), it reads the activity of the step's calls
+(`execution.call_activity`: `changed`, `unchanged` or `not_measured`, from
+the fingerprints PatchRondo took before and after each call). A step whose
+last `IDLE_CALLS` (2) calls each reached the turn limit and left the files
+unchanged is not continued (`Declined.IDLE_CALLS`, `PAUSE_STAGNATION` with
+basis `OBSERVED`: no verification runs during a step, so this is never
+called a verified lack of progress or a regression). Once a continuation was
+made, a call whose effect on the files was not measured is not continued
+(`FILES_NOT_MEASURED`, `PAUSE_UNCERTAIN`); the first continuation after such
+a call is kept, as Step 07 made it (`DEFER_UNVERIFIED`). Files that changed
+are `OBSERVED_ACTIVITY`, never verified progress: they only keep a step the
+budgets admit from being cut short. The profiles stay upper bounds, never
+targets: a standard step makes at most two calls, a deep one three, and a
+continuation's limits are lowered to what is left, never raised. The task
+pauses with the failure's kind (`max_turns`) and the reason in its message,
+as for every declined continuation; `continuation_declined` carries the
+ruling (`adaptive`). The reviewer keeps exactly one new review after an
+unusable answer (`REVIEW_CONTINUATIONS`, `LIMIT_REACHED`), whatever its
+budget; a review that was read is never retried. `continuation_started`
+gives `of` as the most continuations the step may make (its call budget less
+one, or one new review) and, for the developer, the ruling.
+
+**Windows of iterations.** A window is one iteration. Its start is a
+`progress.Baseline` taken once, before the iteration's developer is called
+and after evidence that no longer applies was invalidated (`_start_window`),
+saved with `development_started`; a Resume never moves it. The baseline
+keeps no copy of the ledger: the boundary, the presence of each source, how
+many records the start trusted, which records applied to the files then,
+the criteria and findings as judged, the attempts that had ended and the
+last event ID. `Baseline.restore(end)` rebuilds the start observation from
+the records the end still holds, only when the record at the start's last
+position carries the start's head hash (the hash chain then fixes every
+record before it); otherwise the start is unavailable and nothing earlier
+is invented. Just before the review step replaces the developer's step in
+the execution record, the developer step's attempts are kept as facts
+(`_keep_calls`, saved with `review_started`): without them `assess` would
+rightly call those calls `ATTEMPTS_NOT_ON_RECORD`. The end is observed when
+the iteration ends without completing: after a review that did not approve
+the code, before the next iteration, or when a check by the user failed at
+validation (`_end_window`). An iteration that ends approved, blocked or at
+`max_iterations` records no window.
+
+**Counting.** `summarize` assesses the window with `progress.assess` and
+gives it a cause (`adaptive.Cause`): it is counted (`verified_window`) only
+when its start was kept and restored, its end observed, the files
+fingerprinted, every source readable, no call's effects unknown, no
+records contradict each other, no check was inconclusive, a verification ran
+in it and what it verified applies to the files at its end. The count
+(`streak`) is the number of counted windows without verified progress since
+the last window with verified progress: verified progress sets it to 0 (also
+in a window that is not counted, since its facts are verified), a counted
+window without it adds one, any other window leaves it as it was. A
+restart, a Resume or a reconnecting dashboard never changes it.
+
+**Decision at the end of an iteration** (`decide`, in this order): a
+regression (`REGRESSION`: something records showed met on the files at the
+start fails on the files now) pauses with `regression`; verified progress
+continues; a window not counted continues without counting
+(`DEFER_UNVERIFIED`); a count that reached `no_progress_windows` (default 2,
+bound with the policy) pauses with `no_progress`; otherwise the workflow
+continues. The window, its `progress_window` event (course, reason, count,
+threshold, cause, the window's records, findings and unknown facts,
+fingerprints cut to 16 characters), the next iteration and the pause are
+saved in one write (`ProgressHalted`, `last_error.adaptive`, the
+`task_paused` event's `adaptive`): a crash before it leaves the review's
+checkpoint, after it the window is never counted twice
+(`AdaptiveRecord.recorded` refuses an iteration already recorded). The pause
+happens once: a Resume starts the next iteration with the count kept, and
+the next counted window without progress pauses again. Neither pause is a
+verdict, an approval, a failed criterion or a completion; the review, the
+tests and the gate still decide those, and verified progress never marks a
+task done.
+
+**The record.** `state["adaptive"]` (`adaptive.AdaptiveRecord`, schema 1):
+the task ID, the baseline of the window under way, the kept calls, and each
+window in order (iteration, both ends' fingerprints, ledger counts, head
+hashes and attempt counts, classification, verified progress and
+regression with their records, cause, whether verification ran and the
+files changed, new and repeated findings, unknown facts, count). Read
+strictly: another task's record, a count that does not follow from its
+windows, an unknown field or value and a newer schema are refused. A record
+this version cannot read pauses with `adaptive_unreadable` before any
+environment check or call, is kept as it was, and a Resume while it still
+cannot be read returns the saved state.
+
+- Not done here: no strategy is changed after a pause (Phase 3), no budget,
+  model, permission or sandbox is changed, and the Execution Center (Steps
+  13-14) does not exist yet. The record of a task whose `adaptive` key was
+  removed is not detected: its count starts again from its next window.
+- Tests: `tests/test_adaptive.py` (windows built by hand: each cause, the
+  count, the threshold, regression, stale and contradictory evidence,
+  findings, determinism; a kept start assessed as the start itself; the
+  record's strict reading; the developer's calls and the precedence of
+  every earlier rule; runs with the emulated CLI: stagnation and Resume,
+  regression, validation, legacy tasks, crash before and after the window,
+  an unreadable record, quota, timeout, the standard, deep and custom
+  budgets, D4 asked for every continuation). Changed to the new rule: the
+  deep-profile test of `test_auto_continuation` (two idle calls), one case
+  of its `NextCallTests`, the reconciliation test of a continuation carried
+  out at a Resume (the standard budget bounds it; it is numbered the step's
+  first continuation), the native-resume count of
+  `test_sessions` (now `made` and `FILES_NOT_MEASURED`), and the structure tests
+  of `test_progress` and `test_execution` (new readers). 17 new mutation
+  protections (`adaptive:`, 560 in all), one repointed at the reviewer's bound.

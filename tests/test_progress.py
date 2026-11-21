@@ -713,7 +713,11 @@ class StructureTests(unittest.TestCase):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level == 1
                     for alias in node.names}
-        self.assertEqual(imported, {"acceptance", "evidence", "execution", "findings", "gitops", "provenance", "Trust"})
+        self.assertEqual(imported, {"acceptance", "evidence", "execution", "findings", "gitops", "history", "provenance",
+                                    "Trust"})
+        # Of the history only the form of an event's ID is read (`Baseline`): nothing appends to it.
+        self.assertEqual({node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                          and isinstance(node.value, ast.Name) and node.value.id == "history"}, {"EVENT_ID"})
         forbidden = {"new_attempt", "update", "release", "reconcile", "begin_step", "end", "running", "charged",
                      "append", "invalidate", "restart", "observe", "settle", "approved", "refresh", "save_json",
                      "atomic_text", "write_text", "write_bytes", "mkdir", "unlink", "rename", "replace", "allocate",
@@ -725,9 +729,11 @@ class StructureTests(unittest.TestCase):
         self.assertFalse([node for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                           and node.func.id in ("open", "exec", "eval")])
 
-    def test_nothing_reads_the_signals_yet(self):
-        """Step 11 gives signals only: no decision, budget, recovery, continuation or completion reads them."""
-        users = []
+    def test_only_the_adaptive_policy_reads_the_signals(self):
+        """Step 11 gives signals only. Since Step 12 the adaptive policy (`adaptive.py`) reads them, and `core.py`
+        observes a task at the two ends of an iteration's window for it: no budget, recovery, gate or completion
+        reads them, and `core.py` takes nothing else from this module."""
+        users, used = [], set()
         for source in sorted(SOURCE.parent.glob("*.py")):
             if source.name == "progress.py":
                 continue
@@ -737,7 +743,11 @@ class StructureTests(unittest.TestCase):
                 module = node.module or "" if isinstance(node, ast.ImportFrom) else ""
                 if "progress" in names or module.endswith("progress"):
                     users.append(source.name)
-        self.assertEqual(users, [])
+            if source.name == "core.py":
+                used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                        and isinstance(node.value, ast.Name) and node.value.id == "progress"}
+        self.assertEqual(sorted(set(users)), ["adaptive.py", "core.py"])
+        self.assertEqual(used, {"observe", "Baseline"})
         # The assessment has no field that could be read as a status of the task or a decision.
         fields = {item.name for item in dataclasses.fields(progress.Assessment)}
         self.assertFalse(fields & {"status", "done", "approved", "decision", "action", "stagnant", "stop", "retry",

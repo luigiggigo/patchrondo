@@ -405,7 +405,14 @@ class LegacyTests(unittest.TestCase):
                         (function.name, node.attr) for function in ast.walk(tree) if isinstance(function, ast.FunctionDef)
                         for node in ast.walk(function) if isinstance(node, ast.Attribute)
                         and isinstance(node.value, ast.Name) and node.value.id == "execution")
-        self.assertEqual(set(users), {"core.py", "continuation.py", "reconciliation.py", "progress.py"})
+        self.assertEqual(set(users), {"core.py", "continuation.py", "reconciliation.py", "progress.py", "adaptive.py"})
+        # Since Step 12 the adaptive policy reads a task's bound policy and the activity of a step's calls: nothing
+        # that makes, admits, changes or releases an attempt (`test_adaptive.StructureTests`).
+        self.assertLessEqual({name for _, name in users["adaptive.py"]},
+                             {"ExecutionRecord", "ExecutionSettings", "StepExecution", "NextCall", "Phase", "Declined",
+                              "Activity", "AttemptOutcome", "Termination", "call_activity", "idle_calls", "IDLE_CALLS",
+                              "attempt_number", "TASK_ID", "FINGERPRINT", "ATTEMPT_ID", "FAILURE_KIND",
+                              "ITERATION_LIMIT", "ORDINAL_LIMIT", "COUNT_LIMIT"})
         self.assertLessEqual({name for _, name in users["reconciliation.py"]}, {"AttemptRecord", "AttemptStatus"})
         self.assertLessEqual({name for _, name in users["progress.py"]},
                              {"load", "InvalidRecord", "AttemptOutcome", "Phase", "Termination", "TASK_ID", "FINGERPRINT"})
@@ -419,7 +426,7 @@ class LegacyTests(unittest.TestCase):
                           "draft_tests", "_attempt_of_draft", "_policy_of_project", "_make_draft", "_policy_missing",
                           "_record_missing", "_next_call", "_continued", "_assessment", "_mark", "_launch_record",
                           "_held_of", "diagnose_attempt", "_due", "_resumed", "_tree_declined", "_native_requested",
-                          "_captures", "_native", "_confirm_resumed"})
+                          "_captures", "_native", "_confirm_resumed", "_start_window"})
         self.assertIn(("validate_config", "settings_of"), users["core.py"])
 
 

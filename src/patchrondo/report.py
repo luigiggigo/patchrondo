@@ -16,6 +16,8 @@ STOP_REASONS = {
     "budget_exhausted": "a budget of the step or the task could not take another call; no retry was planned",
 }
 RECOVERY_DETAILS = ("attempt", "resume_at", "scheduled_for", "source", "provider", "reason", "failures", "retries")
+# What a `progress_window` event (Phase 2.5, Step 12) says: the policy's codes and counts.
+ADAPTIVE_DETAILS = ("course", "reason", "cause", "streak", "threshold")
 # What the other events name since October 17, 2026: the verdict, ledger records and findings (ARCHITECTURE section 15).
 REFERENCES = ("verdict", "evidence", "finding_ids", "pending_verification", "invalidations")
 LINKS = {"new": "first reported here", "explicit": "reported by an earlier review too", "identical": "reported by an earlier review too"}
@@ -115,6 +117,9 @@ def _event_row(evt) -> str:
     row = f"- {ident}{known(evt.get('at'))} · iteration {known(evt.get('iteration'))} · `{known(name)}`"
     if str(name).startswith("recovery_"):
         notes = [f"{key} {evt[key]}" for key in RECOVERY_DETAILS if evt.get(key) is not None]
+        return row + (f" ({', '.join(notes)})" if notes else "")
+    if name == "progress_window":
+        notes = [f"{key} {clip(str(evt[key]), 80)}" for key in ADAPTIVE_DETAILS if evt.get(key) is not None]
         return row + (f" ({', '.join(notes)})" if notes else "")
     # A list the event was saved with only in part says so: the whole of it is in the findings or the ledger.
     cut = evt.get("truncated") if isinstance(evt.get("truncated"), dict) else {}

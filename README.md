@@ -81,10 +81,12 @@ verify criteria. Code approval and completion of every required criterion are
 separate. Findings and history do not themselves prove success.
 
 The package metadata remains **0.2.1**. **0.3.0 is in development**; this is
-experimental software, with no stable release established. The planned next
-phase is Progress & Stagnation Detection. The separate 0.35 Evidence Engine
-proposal already has a verification runner, provenance and invalidation, the
-acceptance gate, and a **Verification Center** with **evidence bundles** in
+experimental software, with no stable release established. The next phase,
+Progress & Stagnation Detection, has its first parts in the source for tasks
+that opt into adaptive execution: progress signals and a stagnation policy
+(Phase 2.5, Steps 11-12; see the [roadmap](docs/ROADMAP.md)).
+The separate 0.35 Evidence Engine proposal already has a verification runner,
+provenance and invalidation, the acceptance gate, and a **Verification Center** with **evidence bundles** in
 the source; it is not that next phase. The Verification tab of a task says
 what was verified, what still counts, why the task is not complete and what
 unblocks it; *Export evidence* writes a ZIP whose manifest

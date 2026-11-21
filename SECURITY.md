@@ -362,7 +362,9 @@ unrecorded.
 
 **Automatic continuation.** Only a task bound to `"adaptive": true` (with
 checkpoint resume) continues a developer call that reached Claude's turn
-limit, once per step, by itself. The new call is built by the same command
+limit by itself: once per step until November 11, 2026, and since then while
+the step's budget admits a call and its calls keep changing the files (two
+calls in a row that leave them unchanged stop it). The new call is built by the same command
 builder from the same frozen agent settings: the same model, tools,
 permissions, sandbox and approval rules; only its turn limit and timeout may
 be lower, never higher, than the step's. Its prompt adds a checkpoint brief
@@ -384,6 +386,11 @@ and read by the same `parse_review` and settlement as every review, so an
 unusable answer is never taken for an approval and only a review that was
 read decides anything. A review that was read is never repeated whatever
 its verdict, and a reviewer call that changed the files is not followed.
+Since November 11, 2026 the same opt-in also pauses a task between two
+iterations when iterations in a row were verified without verified progress,
+or when something that records showed met fails on the files now. Such a
+pause changes no budget, model, permission or sandbox, is never an approval
+or a result of a criterion, and a Resume continues with the same limits.
 
 **Native session resume.** Off unless a task's bound policy sets
 `"native_resume": "probe_then_use"` (November 10, 2026), and no real Claude

@@ -23,6 +23,7 @@ from .providers import OfficialCLI, AgentFailure
 from .environment import Manager as EnvironmentManager, VERSION as ENVIRONMENT_VERSION, enabled as environment_enabled
 from . import acceptance as criteria, activity, agents, capabilities, evidence, findings, history, providers, rag, recovery
 from . import execution, gate, provenance, reconciliation, runfiles, sessions, storage, streams, verification, winacl
+from . import adaptive, progress
 from . import continuation as briefs
 
 DEFAULT_CONFIG = {
@@ -723,6 +724,28 @@ def _execution_unreadable(state: dict) -> bool:
     return False
 
 
+def _adaptive(state: dict) -> adaptive.AdaptiveRecord | None:
+    """The task's adaptive record (Step 12), None for a task without one. One this version cannot read pauses the run.
+
+    A count of iterations without verified progress that cannot be read is
+    never started again from zero: that would hide what it held.
+    """
+    try:
+        return adaptive.load(state)
+    except adaptive.InvalidRecord as exc:
+        raise AgentFailure(f"The saved adaptive record of this task cannot be read: {exc}. Nothing replaced it and no "
+                           "agent was called. Open the task with the version that saved it, or put back its state.json, "
+                           "then resume.", "adaptive_unreadable") from exc
+
+
+def _adaptive_unreadable(state: dict) -> bool:
+    try:
+        adaptive.load(state)
+    except adaptive.InvalidRecord:
+        return True
+    return False
+
+
 def _uncertain_attempt(state: dict) -> execution.AttemptRecord | None:
     """The attempt of the task that may still run, if any. Reads only; None when the record cannot be read."""
     try:
@@ -1018,6 +1041,99 @@ class BudgetExhausted(AgentFailure):
         self.refusal = refusal
 
 
+# --- adaptive decision policy (Phase 2.5, Step 12) ------------------------------------------
+#
+# Only for a task bound to a policy with `adaptive: true` (`adaptive.threshold_of`). Each iteration is a window: its
+# start is kept before its developer is called (`_start_window`), and its end is assessed once its review asked for
+# changes, before the next iteration starts (`_end_window`). A regression, or `no_progress_windows` windows in a row
+# verified without verified progress, pause the task there once (`ProgressHalted`); a Resume starts the next iteration.
+
+class ProgressHalted(AgentFailure):
+    """The end of an iteration of an adaptive task, before the next one starts: a regression that records show, or
+    iterations in a row verified without verified progress. Not a verdict, an approval or a failure of a criterion."""
+
+    def __init__(self, message: str, ruling: adaptive.Ruling):
+        super().__init__(message, "regression" if ruling.course is adaptive.Course.PAUSE_REGRESSION else "no_progress")
+        self.ruling = ruling
+
+
+def _halt_message(ruling: adaptive.Ruling) -> str:
+    if ruling.course is adaptive.Course.PAUSE_REGRESSION:
+        said = (f"Iteration {ruling.iteration} ended with a regression that the evidence ledger shows "
+                f"({', '.join(ruling.references[:20])}).")
+    else:
+        found = (f" Findings reported again in each of them: {', '.join(ruling.repeated_findings[:20])}."
+                 if ruling.repeated_findings else "")
+        said = (f"{ruling.streak} iterations in a row (iterations {', '.join(map(str, ruling.windows[-20:]))}) were "
+                f"verified without any verified progress; the task's threshold is {ruling.threshold} "
+                f"(execution.no_progress_windows).{found}")
+    return f"{said} {ruling.recommendation}"
+
+
+def _start_window(path: Path, state: dict, workspace: Path, cfg: dict,
+                  executing: execution.ExecutionRecord | None) -> None:
+    """The start of this iteration's window, kept once per iteration for a task bound to an adaptive policy.
+
+    Taken before the developer is called, after the evidence that no longer
+    applies was invalidated; saved with the checkpoint that follows. Reads
+    only: an observation that cannot be made keeps no start, and the window
+    is then not counted (`adaptive.Cause.BASELINE_UNAVAILABLE`).
+    """
+    if adaptive.threshold_of(executing) is None:
+        return
+    record = _adaptive(state) or adaptive.AdaptiveRecord.open(state["id"])
+    iteration = state["iteration"]
+    kept = record.baseline
+    if record.window(iteration) is not None or (kept is not None and kept.boundary.iteration == iteration):
+        return  # kept already, by this run or an earlier one: a Resume never moves the start of a window
+    try:
+        seen = progress.observe(path, state, workspace, cfg=cfg)
+    except (OSError, ValueError, RuntimeError):
+        return
+    state[adaptive.KEY] = record.started(progress.Baseline.of(seen)).to_dict()
+
+
+def _keep_calls(state: dict) -> None:
+    """Before the review step begins: the developer step's calls, which leave the execution record with their step.
+
+    The window of an iteration holds both steps; without them its end could
+    not say how the developer's calls ended (`progress.Change.ATTEMPTS_NOT_ON_RECORD`).
+    Saved with the checkpoint that begins the review step.
+    """
+    record = _adaptive(state)
+    executing = _execution(state) if record is not None else None
+    if executing is None or executing.step is None:
+        return
+    state[adaptive.KEY] = record.kept(executing.step).to_dict()
+
+
+def _end_window(path: Path, state: dict, workspace: Path, cfg: dict, current: str | None) -> adaptive.Ruling | None:
+    """The window of the iteration whose review just asked for changes, recorded once, and the policy's ruling on it.
+
+    None for a task the policy does not apply to, and for a window already
+    recorded: an iteration is counted once, whatever runs see its end. The
+    window, its event and the next iteration are saved in one write.
+    """
+    executing = _execution(state)
+    threshold = adaptive.threshold_of(executing)
+    if threshold is None:
+        return None
+    record = _adaptive(state) or adaptive.AdaptiveRecord.open(state["id"])
+    iteration = state["iteration"]
+    if record.window(iteration) is not None:
+        return None
+    try:
+        end = progress.observe(path, state, workspace, cfg=cfg, fingerprint=current)
+    except (OSError, ValueError, RuntimeError):
+        end = None
+    window = record.closing(end, iteration)
+    record = record.recorded(window)
+    ruling = adaptive.decide(record, threshold, iteration, execution_record=executing)
+    state[adaptive.KEY] = record.to_dict()
+    _event(state, "progress_window", **ruling.brief(limits=False), **window.event())
+    return ruling
+
+
 def _budget_message(refusal: execution.Refusal, role: str, iteration: int) -> str:
     one, many, what = UNIT_WORDS[refusal.unit]
     owner = f"the {role}'s step of iteration {iteration}" if refusal.scope is execution.Scope.PHASE else "the task"
@@ -1158,10 +1274,14 @@ def _attempt(adapter, path: Path, state: dict, role: str, prompt: str, workspace
         held["attempt"] = item.attempt_id  # the call a failure raised below belongs to
     if continuing is not None:
         # Why the call is made, from what, with which limits and what was left: references, counts and fixed words.
+        # Step 12: `of` is the most the step may make (its call budget, or one new review), and `adaptive` says what
+        # the developer's last call did to the files: activity, never verified progress.
+        ruling = adaptive.of_call(continuing, before, state["id"], state["iteration"])
         _event(state, "continuation_started", attempt=item.attempt_id, after=continuing.trigger, mode=str(mode),
-               continuation=continuing.made + 1, of=execution.AUTOMATIC_CONTINUATIONS, turn_limit=item.turn_limit,
+               continuation=continuing.made + 1, of=execution.continuation_bound(step), turn_limit=item.turn_limit,
                timeout_seconds=item.timeout_seconds, step_turn_limit=step.call.turn_limit,
                step_timeout_seconds=step.call.timeout_seconds, remaining=continuing.remaining(before),
+               **({"adaptive": ruling.brief(limits=False)} if ruling is not None else {}),
                **({"brief": brief} if brief else {}), **({"resumed": True} if resumed else {}),
                **({"resume": {**native.event(), "selected": str(mode), "reason": choice.reason}} if choice else {}))
     _event(state, "attempt_started", attempt=item.attempt_id, ordinal=item.ordinal, folder=_folder_of(item),
@@ -1396,8 +1516,7 @@ DECLINED = {
                                            "a reviewer is read only, so no other review is started on them "
                                            "automatically. The call's record keeps the fingerprints of the files "
                                            "before and after it"),
-    execution.Declined.LIMIT_REACHED: ("this step already made the automatic continuations allowed until progress "
-                                       "can be measured"),
+    execution.Declined.LIMIT_REACHED: "this review step already made its one new review after an unusable answer",
     execution.Declined.BUDGET: "what the budgets of the step and the task have left cannot take another call",
     execution.Declined.PROCESS_TREE_UNVERIFIED: ("nothing showed that every process the call started was held by a "
                                                  "process group or a job object and had ended when the call returned"),
@@ -1409,6 +1528,11 @@ DECLINED = {
                                           "stopped); a call that left work going on is not continued automatically"),
     execution.Declined.WINDOWS_NOT_VALIDATED: ("on native Windows automatic continuation of a real CLI waits for the "
                                                "validation with real providers at the end of Phase 2.5"),
+    execution.Declined.IDLE_CALLS: (f"{execution.IDLE_CALLS} calls in a row reached the turn limit and left the files "
+                                    "unchanged; no verification ran during the step, so this is observed, not a verified "
+                                    "lack of progress"),
+    execution.Declined.FILES_NOT_MEASURED: ("the effect of the last call on the files could not be measured, and a "
+                                            "continuation was already made in this step"),
 }
 
 # Decision D4, narrowed by Step 09. Automatic continuation follows only a call whose whole process tree was held (a
@@ -1502,6 +1626,9 @@ def _next_call(path: Path, state: dict, workspace: Path, held: dict, failure: Ag
     if reason is not None:
         if resumed:
             return None
+        if reason in adaptive.ADAPTIVE_DECLINED:
+            # Step 12: what the step's calls did to the files, the threshold, and that this is observed, not verified.
+            detail = {"adaptive": adaptive.of_call(decided, record, state["id"], state["iteration"]).brief(limits=False)}
         _event(state, "continuation_declined", after=decided.trigger, reason=str(reason), made=decided.made, **detail)
         raise AgentFailure(f"{failure} Automatic continuation was not started: {DECLINED[reason]}. A Resume starts a "
                            "new call of this step only if its budgets admit one.", failure.kind,
@@ -1565,8 +1692,10 @@ def _continued(adapter, path: Path, state: dict, role: str, workspace: Path, run
     `AgentFailure` of the call that was just made, of a kind its role may be
     continued after (`execution.FOLLOWED`), may be continued: an
     interruption, a timeout, quota, an error of the system and every other
-    failure go to the run's pause unchanged, and a continuation that ends the
-    same way is not continued again (`execution.AUTOMATIC_CONTINUATIONS`).
+    failure go to the run's pause unchanged. A continuation that ends the
+    same way is decided again by the same rules: a review step makes one new
+    review at most, a developer step goes on while its budgets admit a call
+    and its calls keep changing the files (Step 12, `execution.next_call`).
 
     Step 09: a continuation that was due and never carried out (`_resumed`)
     is carried out first, in place of the step's ordinary call, never as a
@@ -2038,6 +2167,8 @@ def _failure(exc: BaseException, state: dict, at: datetime) -> dict:
         error["budget"] = exc.refusal.to_dict()  # which limit, in which unit: the scope, the limit, used and asked
     if isinstance(exc, AttemptUncertain) and exc.assessment is not None:
         error["reconciliation"] = exc.assessment.brief()  # what was shown and what is not known: codes, never a PID
+    if isinstance(exc, ProgressHalted):
+        error["adaptive"] = exc.ruling.brief()  # why the policy paused, from which windows and records: codes and IDs
     provider = getattr(exc, "provider", None)
     if kind == "quota":
         provider = provider or state["developer" if state["phase"] == "develop" else "reviewer"]
@@ -2187,8 +2318,12 @@ def _validate_stage(sync, cfg: dict, path: Path, state: dict, workspace: Path) -
             _save(path, state)
             _report(path, state)
             return True
+        # Step 12: this iteration ends here too, and its window is recorded as at the end of a review.
+        ruling = _end_window(path, state, workspace, cfg, current)
         state["iteration"] += 1
         state["phase"] = "develop"
+        if ruling is not None and ruling.pauses:
+            raise ProgressHalted(_halt_message(ruling), ruling)
         _save(path, state)
         return False
     if record.code.get("status") != criteria.Code.APPROVED or record.awaiting_commands() or not fresh:
@@ -2289,10 +2424,12 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                 (error.get("kind") == "execution_unreadable" and _execution_unreadable(state))
                 or (error.get("kind") == "attempt_uncertain" and _still_uncertain(path, state))
                 or (error.get("kind") == "execution_record_missing" and _record_missing(path, state))
+                or (error.get("kind") == "adaptive_unreadable" and _adaptive_unreadable(state))
                 or (error.get("kind") == "execution_policy_missing" and _policy_missing(state, cfg))):
             # Idempotent Resume: while the execution record cannot be read or is missing, a recorded task has no
-            # policy, or a call may still be running (nothing shows it ended, Step 09) and nobody released it, a run may
-            # do nothing: no event, no environment check, no provider call.
+            # policy, a call may still be running (nothing shows it ended, Step 09) and nobody released it, or the
+            # adaptive record cannot be read (Step 12), a run may do nothing: no event, no environment check, no
+            # provider call.
             return state
         refusal = _refusal(state, cfg, path, live)
         if state["status"] == "paused" and isinstance(error, dict) and error.get("kind") == "budget_exhausted" \
@@ -2330,6 +2467,7 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
         try:
             _settle_attempts(path, state)  # no call starts while one of an earlier run may still be running
             _require_record(path, state)  # a task that had a record never runs as if it had none
+            _adaptive(state)  # Step 12: a count of iterations that cannot be read is never started again from zero
             if state["phase"] != "validate":
                 # A task created before criteria were tracked gets them here, with nothing taken as verified.
                 record, _ = sync()
@@ -2347,6 +2485,7 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                 if state["phase"] == "develop":
                     settings, executing = _step_settings(root, home, cfg, state, "developer")
                     record, _ = sync(developing=True)
+                    _start_window(path, state, workspace, cfg, executing)  # Step 12: saved with the event below
                     _event(state, "development_started", **_configured(settings))
                     _save(path, state)
                     context = _context(home, cfg, path, state, workspace, "developer")
@@ -2383,6 +2522,7 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                         if manager is not None:
                             # Before every review; a ready result is reused only while nothing it depends on changed.
                             _environment(manager, home, path, state, cfg, live=live, reviewer_only=True)
+                        _keep_calls(state)  # Step 12: before the review step replaces the developer's in the record
                         settings, executing = _step_settings(root, home, cfg, state, "reviewer")
                         _event(state, "review_started", **_configured(settings))
                         _save(path, state)
@@ -2459,8 +2599,13 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                         _save(path, state)
                         _report(path, state)
                         return state
+                    # Step 12: what this iteration established, for a task bound to an adaptive policy. Its window,
+                    # the next iteration and a pause, if the policy asks for one, are saved in one write.
+                    ruling = _end_window(path, state, workspace, cfg, current)
                     state["iteration"] += 1
                     state["phase"] = "develop"
+                    if ruling is not None and ruling.pauses:
+                        raise ProgressHalted(_halt_message(ruling), ruling)
                     _save(path, state)
         except (AgentFailure, KeyboardInterrupt, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             failed_at = clock()
@@ -2469,7 +2614,8 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
             held = isinstance(exc, (ValidationPending, CompletionRefused)) and isinstance(state.get("gate"), dict)
             _event(state, "task_paused", reason=state["last_error"]["kind"],
                    **({"gate": gate.brief_of(state["gate"])} if held else {}),
-                   **({"budget": state["last_error"]["budget"]} if "budget" in state["last_error"] else {}))
+                   **({"budget": state["last_error"]["budget"]} if "budget" in state["last_error"] else {}),
+                   **({"adaptive": state["last_error"]["adaptive"]} if "adaptive" in state["last_error"] else {}))
             # The retry plan is saved with the pause, before the lock is released. A retry no budget could take is
             # never planned: the refusal of the step's next call is read from the record as this failure left it.
             try:

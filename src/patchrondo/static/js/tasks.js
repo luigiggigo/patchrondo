@@ -83,6 +83,9 @@ export const ERRORS = {
   attempt_folder_exists: { title: "The folder of an agent call already exists", help: "No record of this task names that folder, so nothing was written into it and no agent was called. Check what made it and move it away, then resume: the next call gets a folder of its own." },
   attempt_limit_reached: { title: "No more agent calls can be recorded", help: "This task reached the most agent calls PatchRondo records for one step or one task. Create a follow-up task." },
   execution_unreadable: { title: "The saved record of agent calls cannot be read", help: "It was saved by another version of PatchRondo, or changed by hand. Nothing replaced it and no agent was called. Open the task with the version that saved it, or put back its state.json, then resume." },
+  no_progress: { title: "Iterations in a row brought no verified progress", help: "The project's checks and a review verified each of these iterations, and nothing they recorded showed progress on the files, so no further iteration was started by itself. This is no verdict on the code and no result of a criterion. The message names the iterations and the findings reported in each; read the feedback, then resume to start the next iteration, or change the task." },
+  regression: { title: "Something that passed now fails", help: "A check or a criterion that records showed met at the start of the iteration fails on the files as they are now, so no further iteration was started by itself. The message names the records; resume to start the next iteration, or change the task." },
+  adaptive_unreadable: { title: "The saved count of iterations without progress cannot be read", help: "It was saved by another version of PatchRondo, or changed by hand. Nothing replaced it and no agent was called. Open the task with the version that saved it, or put back its state.json, then resume." },
   max_iterations_reached: { title: "Iteration limit reached", help: "The task used all its iterations without an approved review and passing tests. Review the feedback and create a follow-up task." },
   review_blocked: { title: "The reviewer blocked the task", help: "The reviewer judged that the task cannot proceed as specified. Read the review and create a new task." },
   review_not_approved: { title: "The review was not approved", help: "Read the review for what is missing." },
@@ -188,6 +191,8 @@ const PAUSE_REASONS = {
   attempt_limit_reached: "no more agent calls can be recorded", execution_unreadable: "the record of agent calls cannot be read",
   budget_exhausted: "a budget allows no further agent call", resume_unconfirmed: "a resumed session was not confirmed",
   execution_record_missing: "the record of agent calls is missing", execution_policy_missing: "the execution policy of the task is not known",
+  no_progress: "iterations in a row brought no verified progress", regression: "something that passed now fails",
+  adaptive_unreadable: "the saved count of iterations without progress cannot be read",
 };
 // How a recorded agent call ended (`execution.AttemptOutcome`), and whether what it started is known to have stopped.
 const CALL_OUTCOMES = {
@@ -206,13 +211,23 @@ const TERMINATIONS = {
 const NOT_CONTINUED = {
   not_the_developer: "only the developer's calls are continued", test_request: "a request for tests is not continued",
   not_settled: "the call did not end by itself", released_attempt: "a call of this step was released; what it did is unknown",
-  limit_reached: "the step already made its automatic continuation", budget: "the budgets have too little left for another call",
+  limit_reached: "the review step already made its one new review", budget: "the budgets have too little left for another call",
   process_tree_unverified: "nothing showed that everything the call started has stopped",
   brief_unavailable: "no checkpoint brief could be prepared",
   workspace_changed: "the files changed during or after the review call, or could not be compared",
   reconciled_attempt: "a call of this step was found ended after its run was lost; what it did is unknown",
   descendants_left: "the CLI left processes running when it exited (they were stopped)",
   windows_not_validated: "on native Windows a real CLI is not continued until it is validated with real providers",
+  idle_calls: "calls in a row reached the turn limit and left the files unchanged (observed, not verified)",
+  files_not_measured: "the effect of the last call on the files could not be measured",
+};
+// Why the window of an iteration counted towards stagnation or not (`adaptive.Cause`). Not counted is never stagnation.
+const WINDOW_CAUSES = {
+  verified_window: null, baseline_unavailable: "its start was not kept", observation_unavailable: "its end could not be observed",
+  snapshot_unknown: "the files could not be fingerprinted", ledger_discontinuous: "the evidence ledger is not the one its start read",
+  source_unreadable: "a record of the task could not be read", effects_unknown: "what an agent call did is not known",
+  evidence_contradicted: "records disagree about the same files", not_conclusive: "a check proved nothing either way",
+  verification_not_run: "nothing was verified in it", verification_not_applicable: "what was verified is about other files",
 };
 const REPAIRS = { acl: "access to the project for the reviewer", git_trust: "Git trust for this project folder" };
 const REPAIR_OUTCOMES = { applied: ["Fixed", "ok"], unchanged: ["Already in place", "neutral"], rolled_back: ["Could not fix; put back as it was", "warn"],
@@ -286,10 +301,27 @@ export function describeEvent(event, task) {
                           : event.phase === "review" ? "a new, independent and read-only review" : "with a brief of the work so far",
                         event.resume && event.resume.selected === "checkpoint_resume"
                           ? `not resumed natively: ${humanize(event.resume.reason || "").toLowerCase()}` : null,
+                        event.adaptive?.reason === "files_changed" ? "the previous call changed the files (activity, not verified progress)"
+                          : event.adaptive?.reason === "files_unchanged" ? "the previous call left the files unchanged" : null,
                         "not a new iteration"].filter(Boolean).join(" · ") };
     case "continuation_declined":
       return { text: `Not continued automatically after call ${event.after || ""}`, tone: "neutral", icon: "pause",
                detail: NOT_CONTINUED[event.reason] || humanize(event.reason || "") || null };
+    case "progress_window": {
+      const verified = event.reason === "verified_progress";
+      const [text, tone] = {
+        PAUSE_REGRESSION: ["Iteration checked: something that passed now fails", "danger"],
+        PAUSE_STAGNATION: ["Iteration checked: no verified progress, again", "warn"],
+        CONTINUE_ALLOWED: [verified ? "Iteration checked: verified progress" : "Iteration checked: no verified progress", verified ? "ok" : "neutral"],
+        DEFER_UNVERIFIED: ["Iteration checked: it could not be judged", "neutral"],
+      }[event.course] || [`Iteration checked: ${humanize(event.course || "")}`, "neutral"];
+      const counted = event.cause === "verified_window";
+      return { text, tone, icon: "info",
+               detail: [counted || verified ? null : `not counted: ${WINDOW_CAUSES[event.cause] || humanize(event.cause || "unknown").toLowerCase()}`,
+                        Number.isInteger(event.streak) && Number.isInteger(event.threshold)
+                          ? `${plural(event.streak, "iteration")} in a row without verified progress, of ${event.threshold}` : null,
+                        verified ? "not a completion: the acceptance gate decides" : null].filter(Boolean).join(" · ") || null };
+    }
     case "attempt_started":
       return { text: `${event.phase === "review" ? rev : dev}: ${event.purpose === "test_draft" ? "request for tests" : event.continuation ? "continuation call" : "call"} ${event.attempt || ""} started`, tone: "accent", icon: "play",
                detail: [event.turn_limit ? `up to ${event.turn_limit} turns` : null, event.timeout_seconds ? `timeout ${event.timeout_seconds} s` : null].filter(Boolean).join(" · ") || null };
