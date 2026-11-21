@@ -256,6 +256,7 @@ has not read when that happens.
 | `GET/PATCH/DELETE /api/projects/{id}`, `PATCH …/config`, `POST …/index` | Detail with the full configuration, rename, forget; edit configuration sections; update the retrieval index |
 | `POST /api/projects/{id}/tasks`, `GET …/tasks/{task}`, `…/files`, `…/log` | Create a task; state and documents; changed files; a slice of one log |
 | `GET …/tasks/{task}/activity?cursor=&before=&limit=` | A page of the task's activity journal: its end, or what follows or precedes a cursor |
+| `GET …/tasks/{task}/execution`, `…/execution/attempts?offset=&limit=`, `…/execution/attempts/{CX-NNNN}` | The execution report (Phase 2.5, Step 13, section 20): attempts, budgets, continuations, progress, blocker, actions; a page of attempts; one attempt |
 | `GET …/tasks/{task}/activity/stream?cursor=` | Server-sent events with what is appended to that journal |
 | `POST …/tasks/{task}/run`, `…/stop` | Start `patchrondo run`; interrupt it |
 | `POST /api/fs/list`, `POST /api/fs/pick`, `GET /api/providers`, `POST /api/providers/refresh` | Folder names for the list in the page; the system's folder dialog (`{"path"}` opens it, `{"id"}` asks for its answer, each request waiting at most 20 s); cached CLI status |
@@ -3909,8 +3910,11 @@ cannot be read returns the saved state.
 
 - Not done here: no strategy is changed after a pause (Phase 3), no budget,
   model, permission or sandbox is changed, and the Execution Center (Steps
-  13-14) does not exist yet. The record of a task whose `adaptive` key was
-  removed is not detected: its count starts again from its next window.
+  13-14) does not exist yet. A run does not detect the removal of a task's
+  `adaptive` key: its count starts again from its next window. Since Step 13
+  the execution report says so (`ADAPTIVE_STATE_MISSING`) instead of showing
+  a count; the run's behavior is a release-blocking item for the hardening
+  before Phase 2.5 completes.
 - Tests: `tests/test_adaptive.py` (windows built by hand: each cause, the
   count, the threshold, regression, stale and contradictory evidence,
   findings, determinism; a kept start assessed as the start itself; the
@@ -3926,3 +3930,135 @@ cannot be read returns the saved state.
   `test_sessions` (now `made` and `FILES_NOT_MEASURED`), and the structure tests
   of `test_progress` and `test_execution` (new readers). 17 new mutation
   protections (`adaptive:`, 560 in all), one repointed at the reviewer's bound.
+
+### Execution report and dashboard API (Step 13)
+
+November 21, 2026. `execreport.py` builds one read-only view of a task's
+Adaptive Execution, and both the dashboard API and `report.md` use it. It is
+pure: the caller passes the saved state and what it read, and nothing there
+admits a call, judges progress, counts a window or evaluates the gate. Every
+value comes from a saved record or from a function that already decides it:
+the execution record (`execution.load`, `BudgetLine.remaining`,
+`AttemptRecord.charges`, `call_activity`, `continuation_bound`), the adaptive
+record (`adaptive.load`, `threshold_of`, `AdaptiveRecord.streak`) and, through
+the app, `core.resume_outlook`.
+
+**Sources.** The execution record keeps only the current step's attempts;
+attempts of earlier steps leave it with their step (the task's budget keeps
+their charges). They are shown from the history's `attempt_*` and
+`continuation_started` events, marked `source: "history"`, with what those
+events say and no charges. The record decides wherever both name an attempt.
+Events of another task, attempt IDs that are not valid and IDs the record
+never gave (at or past `next_attempt`) are left out. `last_error` gives the
+pause as the engine saved it: its kind, its message (from the engine, or a
+provider's output excerpt, said apart), the budget refusal, the adaptive
+ruling and the reconciliation codes.
+
+**Response** (`schema` `patchrondo.execution-report`, `version` 1; fields
+are added, never renamed or given another meaning, within a version):
+
+| Field | Holds |
+|---|---|
+| `task` | ID, title, status, phase, iteration, last save |
+| `mode` | `legacy` (no record), `adaptive_disabled`, `adaptive_enabled` (the bound policy says `adaptive`), `unavailable` (the record cannot be used, or is missing while the runs or history show recorded calls) |
+| `record` | `state` (`present`, `absent`, `unreadable`, `newer`, `missing`), its schema, the reason it cannot be read |
+| `configured` | The project's `execution` section as it is now: it governs tasks recorded later, never a bound one |
+| `policy` | The bound policy: profile, adaptive, checkpoint and native resume, threshold, the profile's limits, the limits written explicitly; `{"bound": false}` for a schema-1 record |
+| `current` | Iteration, phase, role, provider, the model and effort the step was frozen with, and the record's current step (status, frozen call limits with their source, attempts, continuations, their bound, the uncertain attempt) |
+| `roles` | For the developer and the reviewer: the provider and the last call of a step (ID, iteration, lifecycle, outcome, process, source) |
+| `runtime` | Process truth reduced to `activity`, `active` and `can_start` |
+| `attempts` | `total`, `from_history` and the last 20, by attempt number |
+| `budgets` | Each line of the task's and the step's budgets (limit, charged, unknown charges, remaining, `state`: `available`, `insufficient`, `exhausted`, `unknown_charge`, `unlimited`), the saved refusal of a `budget_exhausted` pause with the engine's message, whether the next call would be admitted, and usage observed apart from charges |
+| `continuation` | Whether the bound policy opts in, and the continuation decisions of the history (started or declined, with fixed codes and words) |
+| `progress` | `state` (`not_applicable`, `no_window_recorded`, `tracked`, `unavailable`), threshold, count and its basis, the latest window's classification, every window, the window under way, the last verified progress, the last adaptive decision with its recommendation, the checks whose evidence no longer counts |
+| `blocker` | The pause: kind, source, provider, message, the attempt that may still run, refusal, reconciliation codes, ruling |
+| `verification` | The saved gate's ID, decision and next action; the ledger records of the latest window; stale evidence |
+| `actions` | `resume`, `stop`, `diagnose_attempt`, `release_attempt` (CLI only), `open_verification`, `view_logs`, and `amend_budget`, `change_execution_policy` shown as unavailable: each with `available`, `via` and why not |
+| `integrity` | `ok`, `warning` or `error` with coded issues, each saying whether it blocks a release |
+| `words` | Fixed English sentences for the codes above |
+| `revision` | A digest of the whole view: equal for equal inputs |
+
+Each attempt has its ID and number, `source`, iteration, phase, role,
+ordinal, provider, purpose (`step` or `test_draft`), status, `lifecycle`
+(`running`, `uncertain`, `answer_received`, `failed`, `not_started`,
+`released`, `reconciled`, `unknown`), outcome, failure kind, termination,
+`process` (`confirmed`, `running`, `unresolved`, `user_stated`, `unknown`),
+whether its effects are unknown, its continuation (mode, the attempt it
+followed, how a native resume was chosen), times, limits, usage per unit
+(`observed`, `unknown`, `not_applicable`: unknown is never 0, and a Codex
+call never has Claude turns), charges with their basis (`observed`,
+`turn_limit`, `elapsed`, `timeout`), what it did to the files (`changed`,
+`unchanged`, `not_measured`: activity, never progress), whether its session
+was kept, and its logs. A reviewer's answer asking for changes is
+`answer_received`, never a failed call. An attempt without an end is
+`running` only while a run holds the task's lock, `uncertain` otherwise.
+
+**Concealment refused.** A task whose history records `progress_window`
+events while its adaptive record is missing has no count to show
+(`ADAPTIVE_STATE_MISSING`, `streak: null`), and one whose record lacks
+windows the history recorded is not trusted either
+(`ADAPTIVE_WINDOWS_MISSING`). Both block a release: the run itself still
+starts the count again from zero (Step 12's limitation), and only the
+hardening before Phase 2.5 completes may change that; no second writer of
+the adaptive record was added. Before any window was recorded nothing can
+be concealed: `no_window_recorded` with a count of 0. A missing execution
+record of a task whose runs or history show recorded calls is
+`EXECUTION_RECORD_MISSING`, never `legacy`.
+
+**Routes**, all `GET`, behind the session token and the Host check, through
+`App` and the existing task lookup (a task is always addressed through its
+project): `…/tasks/<id>/execution` (the view),
+`…/execution/attempts?offset=&limit=` (a page, limit 1-200) and
+`…/execution/attempts/<CX-NNNN>` (one attempt; an ID that is not an attempt
+ID is refused before anything is read, an unknown one is 404). A log is
+named by the IDs the Logs tab lists and fetched through `…/log`, which
+accepts nothing else. A `state.json` that cannot be read now (being
+replaced, or not JSON) is 409; a record that cannot be used is answered
+with 200 and says so.
+
+**Reading.** One reading of `state.json` (the execution record, the
+adaptive record, the history and the pause are in that one atomically
+replaced file, through the app's signature cache), the Logs tab's listing,
+process truth reduced to `activity`, `active` and `can_start`, the ledger
+through the Verification Center's cache for stale evidence, and
+`core.resume_outlook`: `_refusal` (the next call's budget refusal, asking a
+due continuation at its size as a run started from this process would,
+`live` from `providers.simulated`), the predicates of `run_task`'s
+idempotent Resume for the execution pauses, and `_record_missing`. No lock
+is taken, no checkpoint is written, no environment check, provider,
+command or gate runs, the worktree is not fingerprinted, and no transcript,
+journal or launch record is read. The activity journal is never a source.
+The execution view is not in the live snapshot.
+
+**Privacy.** Never in the view or the report: a PID, a job, a process start
+time, a session ID or its `S-` reference (only `session_kept`), a
+fingerprint, the settings digest, an absolute path, the launch record, a
+prompt or a transcript. Saved messages pass through `sessions.mask` and
+`activity.redact` and are bounded; the page must insert them as text.
+
+**report.md.** An "Execution" section from the same view (mode, policy,
+integrity issues, budgets, the last 20 attempts, progress and the last
+decision); nothing for a task never recorded, whose report keeps the
+sections it had. A view that cannot be built is said to be one and never
+fails the checkpoint that writes the report.
+
+- Not done here: the Execution Center page (Step 14), settings controls,
+  budget amendments, new Stop or process controls, new continuation
+  policies, native resume for real providers, Strategy Recovery (Phase 3),
+  changes to the gate or to provider permissions.
+- Tests: `tests/test_execution_report.py` (records built by hand: legacy,
+  no attempts, one attempt, developer and reviewer continuations, earlier
+  iterations from the history, foreign and invalid IDs, reconciled,
+  released, uncertain and live attempts, budgets exhausted, insufficient and
+  with unknown charges, observed and unknown usage, Codex tokens, the bound
+  policy and the profile, verified progress, activity, regression, missing,
+  older and unreadable adaptive records, corrupt, newer and missing
+  execution records, an unreadable history, privacy, paging and 1,800
+  attempts, determinism, structure; through `App` with the emulated CLI: a
+  stagnation pause read with every starter and writer patched to fail and
+  nothing on disk changed, the Logs tab and the Verification Center, the
+  budget outlook against a real Resume, a native resume and an evidence
+  bundle without the session; through the server: token, Host, malformed
+  and foreign references, forged log IDs, an unreadable state, reads while
+  checkpoints are replaced). `test_execution` lists the new reader. 16 new
+  mutation protections (`report:`, 576 in all).

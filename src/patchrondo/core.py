@@ -2349,6 +2349,34 @@ def _callers(cfg: dict, adapter, environment, clock=None) -> tuple:
     return manager, live, adapter
 
 
+def resume_outlook(path: Path, state: dict, cfg: dict | None, live: bool) -> dict:
+    """What a Resume of this task would find for its execution, for the execution report (Phase 2.5, Step 13). Reads only.
+
+    `refusal` is the budget refusal of the next call of the step the task is
+    at (`_refusal`, the one rule `run_task` asks before a call), None when no
+    budget refuses it. `waits` is the kind of an execution pause for which
+    `run_task` would return the saved state as it is, asking the same
+    predicates in the same order (`_execution_unreadable`, `_still_uncertain`,
+    `_record_missing`, `_adaptive_unreadable`, `_policy_missing`, then the
+    refusal); None when none holds, or when it cannot be told (`cfg` None:
+    the configuration cannot be read). Nothing is written, locked, checked or
+    started: no event, no environment check, no provider call. `live` is
+    what a run started from this process would be (`not providers.simulated()`).
+    `record_missing` is `_record_missing`: attempt folders without a record.
+    """
+    refusal = _refusal(state, cfg or {}, path, live)
+    error = state.get("last_error")
+    kind = error.get("kind") if state.get("status") == "paused" and isinstance(error, dict) else None
+    holds = {"execution_unreadable": lambda: _execution_unreadable(state),
+             "attempt_uncertain": lambda: _still_uncertain(path, state),
+             "execution_record_missing": lambda: _record_missing(path, state),
+             "adaptive_unreadable": lambda: _adaptive_unreadable(state),
+             "execution_policy_missing": lambda: cfg is not None and _policy_missing(state, cfg),
+             "budget_exhausted": lambda: refusal is not None}
+    waits = kind if kind in holds and holds[kind]() else None
+    return {"refusal": refusal, "waits": waits, "record_missing": _record_missing(path, state)}
+
+
 def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = False,
              auto_resume: bool | None = None, clock=None, retry_of: str | None = None, environment=None,
              agents_root: Path | None = None) -> dict:

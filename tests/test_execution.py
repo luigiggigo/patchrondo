@@ -405,7 +405,16 @@ class LegacyTests(unittest.TestCase):
                         (function.name, node.attr) for function in ast.walk(tree) if isinstance(function, ast.FunctionDef)
                         for node in ast.walk(function) if isinstance(node, ast.Attribute)
                         and isinstance(node.value, ast.Name) and node.value.id == "execution")
-        self.assertEqual(set(users), {"core.py", "continuation.py", "reconciliation.py", "progress.py", "adaptive.py"})
+        self.assertEqual(set(users), {"core.py", "continuation.py", "reconciliation.py", "progress.py", "adaptive.py",
+                                      "execreport.py"})
+        # Since Step 13 the execution report reads the records to show them: loading, types, enums, patterns and the
+        # read-only views of a step (`call_activity`, `continuation_bound`), nothing that makes, admits, sizes,
+        # changes or releases an attempt (`test_execution_report.StructureTests`).
+        self.assertLessEqual({name for _, name in users["execreport.py"]},
+                             {"ATTEMPT_ID", "AttemptOutcome", "AttemptRecord", "Availability", "BudgetLine", "COUNT_LIMIT",
+                              "ContinuationMode", "EFFECTS_UNKNOWN", "ENGINE_KINDS", "ExecutionRecord", "ExecutionSettings",
+                              "FAILURE_KIND", "InvalidRecord", "PROVIDERS", "TASK_ID", "Termination", "Unit", "Usage",
+                              "attempt_number", "call_activity", "continuation_bound", "load"})
         # Since Step 12 the adaptive policy reads a task's bound policy and the activity of a step's calls: nothing
         # that makes, admits, changes or releases an attempt (`test_adaptive.StructureTests`).
         self.assertLessEqual({name for _, name in users["adaptive.py"]},

@@ -25,11 +25,11 @@ import time
 from typing import NamedTuple
 
 from . import __version__, acceptance as criteria, activity, agents, bundle, doctor, environment, evidence, provenance, providers, rag
-from . import firstcommit, picker, recovery, repair, runfiles, runinfo, streams, verification
+from . import execreport, firstcommit, picker, recovery, repair, runfiles, runinfo, streams, verification
 from .commands import join_command, split_command
 from .core import (DRAFT_FOLDER, TASK_OVERRIDES, VALID_AGENTS, WORKFLOW_LIMITS, AcceptanceRefused, attach_evidence, config,
                    create_task, decide_authorization, effective_config, gate_currency, preflight, recheck_acceptance,
-                   record_environment, refresh_agent_settings, validate_config, validate_overrides)
+                   record_environment, refresh_agent_settings, resume_outlook, validate_config, validate_overrides)
 from .gitops import fingerprint
 from .storage import FileMutex, LockBusy, TaskLock, now, private_dir, read_json, save_json
 from .workspace import NotFound, Project, Workspace
@@ -1679,6 +1679,73 @@ class App:
                 skip += 1
         return {"id": file_id, "offset": start + skip, "next": start + end, "size": size,
                 "eof": start + end >= size, "text": data[skip:end].decode("utf-8", errors="replace")}
+
+    # --- execution report (Phase 2.5, Step 13) ---------------------------------------
+    #
+    # What the Execution Center (Step 14) shows, read from what the engine saved: `execreport.build` over one reading of
+    # state.json (one atomic file holds the execution record, the adaptive record, the history and the pause), the logs
+    # the Logs tab lists, process truth and the engine's own read-only predicates (`core.resume_outlook`). No lock is
+    # taken, nothing is written, no agent or command is started and the worktree is not fingerprinted.
+
+    def _execution_state(self, project: Project, task_id) -> tuple[Path, dict]:
+        path = self.task_path(project, task_id)
+        state = self._state(path / "state.json")
+        if state is None:
+            raise Conflict("The task's state.json cannot be read now: it may be being replaced, or it is not valid JSON. "
+                           "Nothing was changed; ask again in a moment.")
+        return path, state
+
+    def _execution_reads(self, project: Project, path: Path, state: dict) -> dict:
+        """The log IDs the Logs tab lists (never their files) and process truth, for one task."""
+        return {"logs": [{key: value for key, value in entry.items() if key != "file"} for entry in self._logs(path)],
+                "runtime": runinfo.runtime(path, state, self._owned((project.id, path.name)))}
+
+    def execution_view(self, project: Project, task_id) -> dict:
+        """The execution report of one task (`execreport.build`): attempts, budgets, continuations, progress, blocker."""
+        path, state = self._execution_state(project, task_id)
+        reads = self._execution_reads(project, path, state)
+        cfg, config_error = self._config(project)
+        merged = None
+        if cfg is not None:
+            try:
+                merged = effective_config(cfg, state)
+            except ValueError:
+                merged = None
+        outlook = resume_outlook(path, state, merged, not providers.simulated())
+        section = (cfg or {}).get("execution")
+        configured = {"readable": False} if cfg is None else {
+            "readable": True, "present": isinstance(section, dict),
+            "enabled": isinstance(section, dict) and section.get("enabled") is True,
+            "profile": section.get("profile") if isinstance(section, dict) and isinstance(section.get("profile"), str) else None,
+            "adaptive": isinstance(section, dict) and section.get("adaptive") is True}
+        _raw, ledger, _rows = self._evidence_index(path, state)
+        stale = [{"check": name, "records": [item.evidence for item in found],
+                  "causes": sorted({str(cause) for item in found for cause in item.causes})}
+                 for name, found in sorted(provenance.overview(ledger)["reverify"].items())]
+        return execreport.build(
+            state, **reads, record_missing=outlook["record_missing"], stale=stale, configured=configured,
+            admission={"checked": state.get("phase") in ("develop", "review"), "refusal": outlook["refusal"]},
+            resume={"waits": outlook["waits"]})
+
+    def execution_attempts(self, project: Project, task_id, query: dict) -> dict:
+        """One page of a task's attempts, by attempt number."""
+        path, state = self._execution_state(project, task_id)
+
+        def first(name: str, default: str) -> str:
+            return (query.get(name) or [default])[0]
+
+        return execreport.page(state, **self._execution_reads(project, path, state), offset=first("offset", "0"),
+                               limit=first("limit", str(execreport.PAGE)))
+
+    def execution_attempt(self, project: Project, task_id, attempt_id) -> dict:
+        """One attempt of a task with every log it lists. An ID that is not an attempt ID is refused before anything is read."""
+        if execreport.attempt_id(attempt_id) is None:
+            raise FileNotFoundError("Attempt not found")
+        path, state = self._execution_state(project, task_id)
+        try:
+            return execreport.one(state, attempt_id, **self._execution_reads(project, path, state))
+        except KeyError:
+            raise FileNotFoundError("Attempt not found") from None
 
     def activity_page(self, project: Project, task_id, cursor=None, before=None, limit=activity.PAGE_EVENTS) -> dict:
         """One page of the task's activity journal: its end, or what follows or precedes a cursor."""

@@ -1712,6 +1712,50 @@ before.
   protections (`adaptive:`, 560 in all), one repointed at the reviewer's
   bound.
 
+### Adaptive Execution: execution report and dashboard API, read only — November 21, 2026
+
+Phase 2.5, Adaptive Agent Execution (the user's Step 13). Nothing here
+changes a decision of the workflow, starts an agent or writes a record; the
+Execution Center page is Step 14.
+
+- **One view** (`execreport.py`, schema `patchrondo.execution-report`
+  version 1): the execution mode (`legacy`, `adaptive_disabled`,
+  `adaptive_enabled`, `unavailable`), the policy the task is bound to and
+  the project's section as it is now, the current step with its frozen call
+  limits, every attempt with its stable ID, lifecycle, typed outcome,
+  termination, whether its processes are known to have stopped, its
+  continuation, usage and charges, the budgets in their units with what is
+  left and why the next call would be refused, progress windows, the count
+  of iterations without verified progress and its threshold, the last
+  adaptive decision, the blocker, the actions the backend offers (and those
+  it does not, shown as unavailable), the saved gate and stale evidence, and
+  an integrity verdict. Built from the saved records and the engine's own
+  functions; attempts of earlier steps come from the history and say so,
+  without charges.
+- **Unknown is never zero.** Usage a CLI did not report is `unknown`, a
+  Codex call has no Claude turns (`not_applicable`), charges name their
+  basis (observed, or the most the call was allowed). A missing or older
+  adaptive record of a task whose history records progress windows shows no
+  count (`ADAPTIVE_STATE_MISSING`, `ADAPTIVE_WINDOWS_MISSING`), never 0; the
+  run still starts its count again, which stays a release-blocking item for
+  the hardening before Phase 2.5 completes. A corrupt, newer or missing
+  execution record is said to be one, never shown as a task never recorded.
+- **Routes**: `GET …/tasks/<id>/execution`, `…/execution/attempts` (pages)
+  and `…/execution/attempts/<CX-NNNN>`, behind the session token and Host
+  check. No lock, checkpoint, environment check, provider, command, gate or
+  fingerprint; one reading of `state.json`; logs by the IDs the Logs tab
+  lists only. `core.resume_outlook` asks the engine's own predicates whether
+  a Resume would return the saved state and whether a budget refuses the
+  next call.
+- **Privacy.** No PID, job, session ID or `S-` reference, fingerprint,
+  settings digest, absolute path, launch record, prompt or transcript in the
+  view or the report; saved messages are masked and redacted.
+- **`report.md`** gains an Execution section from the same view for a
+  recorded task; a task never recorded keeps its report as it was.
+- Tests: `tests/test_execution_report.py` (43); `test_execution` lists the
+  new reader with its read-only names. 16 new mutation protections
+  (`report:`, 576 in all).
+
 ### Documentation alignment — October 17, 2026
 
 - Group Phase 1 under 0.3.0 in development, preserving all dated entries,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import subprocess
+from . import execreport
 from .acceptance import Acceptance
 from .activity import clip, redact
 from .gitops import changes, stat
@@ -93,6 +94,7 @@ def render_report(state: dict) -> str:
     rows += _acceptance_rows(state)
     rows += _gate_rows(state.get("gate"))
     rows += _agent_rows(state.get("agent_runs"))
+    rows += _execution_rows(state)
     rows += _environment_rows(state.get("environment"))
     rows += _recovery_rows(state.get("recovery"))
     rows += ["", "## How to apply the changes", "",
@@ -105,6 +107,19 @@ def render_report(state: dict) -> str:
     for evt in history if isinstance(history, list) else []:
         rows.append(_event_row(evt))
     return "\n".join(rows) + "\n"
+
+
+def _execution_rows(state: dict) -> list[str]:
+    """The Execution section (Phase 2.5, Step 13), from `execreport`'s view; nothing for a task that was never recorded.
+
+    The report is written at checkpoints of a run: a view that cannot be
+    built is said to be one and never stops the run.
+    """
+    try:
+        return execreport.rows(state)
+    except Exception as exc:  # noqa: BLE001 - the report describes; it must not fail the checkpoint that writes it
+        return ["", "## Execution", "", f"The execution report could not be built ({type(exc).__name__}); the records are "
+                "kept in state.json as they are."]
 
 
 def _event_row(evt) -> str:

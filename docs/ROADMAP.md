@@ -59,6 +59,14 @@ and its budget admits them. It changes no strategy, budget, model or
 permission (Phase 3 and the Execution Center remain planned). See
 [architecture section 20](ARCHITECTURE.md#adaptive-decision-policy-step-12).
 
+Execution reporting implemented on November 21, 2026, as Step 13: a
+read-only report of each task's attempts, budgets, continuations, progress
+windows and blocker, in `report.md` and through the dashboard API, for the
+Execution Center page that Step 14 plans. A missing adaptive record is
+reported, not hidden; the run still starts its count again, a
+release-blocking item for the hardening of Step 15. See
+[architecture section 20](ARCHITECTURE.md#execution-report-and-dashboard-api-step-13).
+
 ## Separate proposal — 0.35 Evidence Engine
 
 The request called its verification runner "Phase 2, step 1". That numbering

@@ -262,6 +262,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return 200, app.verification_record(app.ws.get(match.group(1)), unquote(match.group(2)), unquote(match.group(3)))
         if match := re.fullmatch(TASK + "/verification/bundle/preview", path):
             return 200, app.bundle_preview(app.ws.get(match.group(1)), unquote(match.group(2)), (query.get("mode") or ["summary"])[0])
+        if match := re.fullmatch(TASK + "/execution", path):
+            return 200, app.execution_view(app.ws.get(match.group(1)), unquote(match.group(2)))
+        if match := re.fullmatch(TASK + "/execution/attempts", path):
+            return 200, app.execution_attempts(app.ws.get(match.group(1)), unquote(match.group(2)), query)
+        if match := re.fullmatch(TASK + r"/execution/attempts/([^/]+)", path):
+            return 200, app.execution_attempt(app.ws.get(match.group(1)), unquote(match.group(2)), unquote(match.group(3)))
         if match := re.fullmatch(TASK + "/activity", path):
             def one(name: str):
                 return (query.get(name) or [None])[0] or None
