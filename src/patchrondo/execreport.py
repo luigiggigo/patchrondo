@@ -32,7 +32,10 @@ Sources and their weight:
 What the history shows is also used to refuse to conceal: a task whose
 history records progress windows while its adaptive record is missing, or
 holds fewer windows, has no count to show (`ADAPTIVE_STATE_MISSING`,
-`ADAPTIVE_WINDOWS_MISSING`), never a count of zero.
+`ADAPTIVE_WINDOWS_MISSING`), never a count of zero. Since Step 15A the rule
+is the engine's own (`adaptive.integrity`, every `ADAPTIVE_*` code), and a
+Resume the engine would refuse before any agent call is not offered
+(`resume.refuses`, from `core.resume_outlook`).
 
 Never in the view: a PID, a job handle, a process start time, a session ID or
 its `S-` reference, a fingerprint, an absolute path, the launch record, a
@@ -68,7 +71,8 @@ LIST = 100              # IDs of one list (records, findings)
 EXECUTION_KINDS = frozenset({"attempt_uncertain", "attempt_reconciled", "attempt_folder_exists",
                              "attempt_limit_reached", "execution_unreadable", "execution_record_missing",
                              "execution_policy_missing", "budget_exhausted", "no_progress", "regression",
-                             "adaptive_unreadable", "resume_unconfirmed", "process_tree_unconfirmed"})
+                             "adaptive_unreadable", "resume_unconfirmed", "process_tree_unconfirmed",
+                             "adaptive_state_missing", "adaptive_inconsistent"})
 FOLDER = re.compile(r"iteration-(\d{3})/(?:(develop|review)/attempt-(\d{3})|(test-draft-\d{2,6}))")
 ROLE_OF = {"develop": "developer", "review": "reviewer"}
 SIGNALS = frozenset(str(signal) for signal in adaptive.Signal)
@@ -169,15 +173,11 @@ ISSUES = {
     "EXECUTION_RECORD_MISSING": ("error", False, "The task's runs or history show recorded agent calls, but its state has "
                                  "no execution record: it may have been removed or replaced. A run pauses with "
                                  "execution_record_missing; nothing is shown as if the task had never been recorded."),
-    "ADAPTIVE_RECORD_UNREADABLE": ("error", False, "The saved adaptive record cannot be read by this version; it is kept "
-                                   "as it is and no count of iterations without progress can be shown."),
-    "ADAPTIVE_STATE_MISSING": ("error", True, "The history records progress windows of this task, but its adaptive "
-                               "record is missing: the count of iterations without verified progress is unknown, not "
-                               "zero. A run would start it again from zero (known integrity limitation of Step 12, to "
-                               "be hardened before Phase 2.5 completes). Put back the task's state.json."),
-    "ADAPTIVE_WINDOWS_MISSING": ("error", True, "The history records progress windows that the adaptive record does not "
-                                 "hold: the record may have been replaced by an older copy, so its count is not shown. "
-                                 "Put back the task's state.json."),
+    # Step 15A: the engine's own rule (`adaptive.integrity`); a run pauses with the problem's kind before any call.
+    **{str(problem): ("error", False, f"{words} A run pauses with {adaptive.PAUSE_OF[problem]} before any agent call"
+                                      + ("." if problem is adaptive.Problem.RECORD_UNREADABLE
+                                         else "; put back the task's state.json."))
+       for problem, words in adaptive.PROBLEM_WORDS.items()},
     "HISTORY_UNREADABLE": ("warning", False, "The saved history is not a list: attempts of earlier steps and decisions "
                            "cannot be shown."),
     "ATTEMPT_END_NOT_IN_HISTORY": ("warning", False, "The history names attempts of earlier steps without their end; "
@@ -649,23 +649,18 @@ def _last_ruling(state: dict, events: list[dict]) -> dict | None:
 
 
 def _progress(state: dict, record: execution.ExecutionRecord | None, events: list[dict], issues: list[str],
-              stale: list[dict] | None) -> dict:
+              stale: list[dict] | None, policy_known: bool = True) -> dict:
     threshold = adaptive.threshold_of(record) if record is not None else None
     told = sorted({entry["iteration"] for entry in events if entry.get("event") == "progress_window"
                    and type(entry.get("iteration")) is int})
-    try:
-        kept = adaptive.load(state)
-        problem = None
-    except adaptive.InvalidRecord as exc:
-        kept, problem = None, exc
-    if problem is not None:
-        issues.append("ADAPTIVE_RECORD_UNREADABLE")
-    elif kept is None and told:
-        issues.append("ADAPTIVE_STATE_MISSING")
-    elif kept is not None and not set(told) <= {item.iteration for item in kept.windows}:
-        issues.append("ADAPTIVE_WINDOWS_MISSING")
-    trusted = kept is not None and problem is None and set(told) <= {item.iteration for item in kept.windows}
-    if problem is not None or (kept is None and told) or (kept is not None and not trusted):
+    # The engine's rule (Step 15A): whatever keeps a run from relying on the record keeps the view from showing a count.
+    found = adaptive.integrity(state, record, policy_known=policy_known)
+    problem = found.reason if found is not None and found.problem is adaptive.Problem.RECORD_UNREADABLE else None
+    kept = None if found is not None and problem is not None else adaptive.load(state)
+    if found is not None:
+        issues.append(str(found.problem))
+    trusted = kept is not None and found is None
+    if found is not None:
         state_ = "unavailable"
     elif threshold is None and kept is None:
         state_ = "not_applicable"
@@ -690,6 +685,7 @@ def _progress(state: dict, record: execution.ExecutionRecord | None, events: lis
                      "calls_kept": len(kept.calls)}
     return {
         "state": state_, "problem": None if problem is None else _text(str(problem), 300),
+        "integrity": None if found is None else found.brief(),  # Step 15A: the code a run pauses with, and why
         "threshold": threshold, "streak": streak, "streak_basis": basis,
         "classification": latest.classification if latest is not None else None,
         "latest_window": None if latest is None else _window(latest),
@@ -735,6 +731,15 @@ def _blocker(state: dict, record: execution.ExecutionRecord | None) -> dict | No
             if isinstance(reconciliation.get("evidence"), list) else []}
     if isinstance(error.get("adaptive"), dict):
         found["adaptive"] = _ruling(error["adaptive"], "last_error", None)
+    integrity = error.get("integrity")
+    if isinstance(integrity, dict):
+        # Step 15A: the adaptive record's problem as the pause saved it (`adaptive.Integrity.brief`), checked.
+        found["integrity"] = {
+            "code": _code(integrity.get("code"), frozenset(str(problem) for problem in adaptive.Problem)),
+            "iterations": [value for value in integrity.get("iterations") or [] if _count(value)][:LIST]
+            if isinstance(integrity.get("iterations"), list) else [],
+            "evidence": [value for value in integrity.get("evidence") or [] if _code(value, adaptive.EVIDENCE)][:LIST]
+            if isinstance(integrity.get("evidence"), list) else []}
     if type(error.get("retry_at")) is str:
         found["retry_at"] = _instant(error["retry_at"])
     return found
@@ -756,11 +761,13 @@ def _actions(state: dict, record: execution.ExecutionRecord | None, runtime: Map
         found.append(_action("resume", "Resume", False, "dashboard:run", "Not evaluated here: the dashboard says it"))
     else:
         waits = resume.get("waits") if resume else None
+        refuses = resume.get("refuses") if resume else None  # Step 15A: a run would pause before any agent call
         can = bool(runtime.get("can_start")) and not ended
         reason = ("The task has ended" if ended else "Available when the task is not running" if not can
-                  else f"A Resume would return the saved state: {waits}" if waits else None)
-        found.append(_action("resume", "Run" if status == "ready" else "Resume", can and not waits, "dashboard:run",
-                             reason, calls_agents=True))
+                  else f"A Resume would return the saved state: {waits}" if waits
+                  else f"A Resume would pause before any agent call: {refuses}" if refuses else None)
+        found.append(_action("resume", "Run" if status == "ready" else "Resume", can and not waits and not refuses,
+                             "dashboard:run", reason, calls_agents=True))
         found.append(_action("stop", "Stop the run", bool(runtime.get("can_stop")), "dashboard:stop",
                              "Only a live run on POSIX can be stopped from the dashboard"))
     uncertain = record.step.uncertain if record is not None and record.step is not None else None
@@ -808,7 +815,8 @@ def build(state: dict, *, logs: Iterable[Mapping] = (), runtime: Mapping | None 
     is `runinfo.runtime` (only `activity`, `active`, `can_start` and
     `can_stop` are read). `admission` is `{"checked": True, "refusal": …}`
     from `core._refusal`; `resume` is `{"waits": code}` when a Resume would
-    return the saved state (the predicates of `core.run_task`);
+    return the saved state (the predicates of `core.run_task`), and
+    `"refuses": code` when it would pause before any agent call (Step 15A);
     `record_missing` is `core._record_missing`; `stale` the checks whose
     evidence no longer counts (`provenance.overview`); `configured` the
     project's `execution` section as it is now. Each may be left out: the
@@ -837,7 +845,7 @@ def build(state: dict, *, logs: Iterable[Mapping] = (), runtime: Mapping | None 
         mode = "adaptive_enabled" if adaptive.threshold_of(record) is not None else "adaptive_disabled"
     else:
         mode = "legacy" if saved == "absent" else "unavailable"
-    progress_view = _progress(state, record, events, issues, stale)
+    progress_view = _progress(state, record, events, issues, stale, policy_known=saved not in ("unreadable", "newer"))
     blocker = _blocker(state, record)
     gate = state.get("gate") if isinstance(state.get("gate"), dict) else None
     window = progress_view["latest_window"] or {}

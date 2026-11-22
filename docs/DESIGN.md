@@ -165,7 +165,10 @@ reuses the Verification Center's overview card, figures and action rows.
   figures: who works now, the policy the task is bound to, the latest
   progress signal, whether the next agent call fits the budgets. Integrity
   problems come before it, in red, with their code and *Release-blocking*
-  where the report says so.
+  where the report says so (none since Step 15A: a run refuses them). A
+  pause of an adaptive record that cannot be relied on says that no agent
+  was called and that the count is unknown, not zero, and offers no Resume
+  the backend would refuse.
 - A task never recorded says so in one card and keeps its Overview as it
   was; a task of a project that enables Adaptive Execution is *Not
   recorded* until its first step, never shown as adaptive.

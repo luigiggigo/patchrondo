@@ -86,6 +86,8 @@ export const ERRORS = {
   no_progress: { title: "Iterations in a row brought no verified progress", help: "The project's checks and a review verified each of these iterations, and nothing they recorded showed progress on the files, so no further iteration was started by itself. This is no verdict on the code and no result of a criterion. The message names the iterations and the findings reported in each; read the feedback, then resume to start the next iteration, or change the task." },
   regression: { title: "Something that passed now fails", help: "A check or a criterion that records showed met at the start of the iteration fails on the files as they are now, so no further iteration was started by itself. The message names the records; resume to start the next iteration, or change the task." },
   adaptive_unreadable: { title: "The saved count of iterations without progress cannot be read", help: "It was saved by another version of PatchRondo, or changed by hand. Nothing replaced it and no agent was called. Open the task with the version that saved it, or put back its state.json, then resume." },
+  adaptive_state_missing: { title: "The saved count of iterations without progress is missing", help: "This task's records show that PatchRondo had begun counting its iterations without verified progress, but the record that holds the count is gone. The count is unknown, not zero, and it is never started again from zero. Nothing replaced it and no agent was called. Put back the task's state.json, or create a follow-up task." },
+  adaptive_inconsistent: { title: "The saved count of iterations without progress does not match the task's records", help: "The record that holds the count disagrees with what PatchRondo saved beside it (an older copy, a window missing or changed, a record of another iteration), so the count is not trusted. Nothing replaced it, nothing was counted and no agent was called. Put back the task's state.json as PatchRondo saved it, or create a follow-up task." },
   max_iterations_reached: { title: "Iteration limit reached", help: "The task used all its iterations without an approved review and passing tests. Review the feedback and create a follow-up task." },
   review_blocked: { title: "The reviewer blocked the task", help: "The reviewer judged that the task cannot proceed as specified. Read the review and create a new task." },
   review_not_approved: { title: "The review was not approved", help: "Read the review for what is missing." },
@@ -193,6 +195,8 @@ export const PAUSE_REASONS = {
   execution_record_missing: "the record of agent calls is missing", execution_policy_missing: "the execution policy of the task is not known",
   no_progress: "iterations in a row brought no verified progress", regression: "something that passed now fails",
   adaptive_unreadable: "the saved count of iterations without progress cannot be read",
+  adaptive_state_missing: "the saved count of iterations without progress is missing",
+  adaptive_inconsistent: "the saved count of iterations without progress does not match the task's records",
 };
 // How a recorded agent call ended (`execution.AttemptOutcome`), and whether what it started is known to have stopped.
 export const CALL_OUTCOMES = {

@@ -44,7 +44,9 @@ changes them.
 Pure: nothing here reads a file, starts anything or writes anything. The
 record (`AdaptiveRecord`, under `state["adaptive"]`) is versioned and read
 strictly: a record this version cannot read raises `InvalidRecord`, and the
-caller keeps it as it was. A task without the key never had one.
+caller keeps it as it was. A task without the key never had one, unless its
+other saved records show that tracking had begun (`integrity`, Step 15A):
+then the count is unknown, never zero, and the run pauses before any call.
 """
 from __future__ import annotations
 
@@ -469,6 +471,203 @@ def threshold_of(record: execution.ExecutionRecord | None) -> int | None:
         return None
     settings = execution.ExecutionSettings.parse(record.policy)  # valid: `bound_policy` checked it
     return settings.no_progress_windows if settings.adaptive else None
+
+
+# --- integrity against the task's other records (Phase 2.5, Step 15A) ----------------------------------------------
+#
+# The adaptive record is the one authority on the count. Losing it, or an older copy of it, must never start the count
+# again from zero, nor let a task bound to an adaptive policy escape it. The task's other saved records cannot rebuild
+# a count (they hold no complete window), but they can show that one existed: those written in the same checkpoint as
+# the record. They are read only to refuse, never to count or to allow anything:
+#
+#     progress_window       saved with each window the record holds (`core._end_window`): same iteration, same count,
+#                           cause, progress, regression and classification
+#     development_started   since Step 15A, says whether the window's start was taken there (`WINDOW_MARK`); saved
+#                           with the record that holds that start (`core._start_window`)
+#     the pause             `no_progress` and `regression` pauses come only from windows (`last_error`, `task_paused`)
+#     the execution record  the policy the task is bound to: an adaptive record exists only under an adaptive policy
+#
+# The absence of a record is legitimate before tracking began: a task bound to an adaptive policy has none until its
+# first window starts (or, bound at a review step, until that review's window ends). The absence of history events is
+# never taken for proof that none were written: a history that cannot be read leaves a bound task without its record
+# in doubt. What cannot be detected from these records: the whole `state.json` put back as an older copy of itself, all
+# its records together, and a history cut back together with the record it describes.
+
+WINDOW_MARK = "adaptive_window"   # the detail of `development_started` that says what became of the window's start
+
+
+class Start(StrEnum):
+    """What became of the start of an iteration's window when its developer step began (`WINDOW_MARK`)."""
+    STARTED = "started"           # taken now and kept in the record
+    KEPT = "kept"                 # taken by an earlier run of this iteration and kept; a Resume never moves it
+    UNAVAILABLE = "unavailable"   # could not be observed: the record was kept without it, and the window is not counted
+
+
+KEPT_STARTS = frozenset({Start.STARTED, Start.KEPT})
+HALTS = frozenset({"no_progress", "regression"})  # pauses only a recorded window gives (`core.ProgressHalted`)
+
+
+class Problem(StrEnum):
+    """Why a task's adaptive record cannot be relied on. Fixed codes; the execution report shows them as they are."""
+    RECORD_UNREADABLE = "ADAPTIVE_RECORD_UNREADABLE"        # this version cannot read it (`InvalidRecord`)
+    STATE_MISSING = "ADAPTIVE_STATE_MISSING"                # none, while the task's records show tracking had begun
+    POLICY_MISMATCH = "ADAPTIVE_POLICY_MISMATCH"            # one, while the task is not bound to an adaptive policy
+    ITERATION_MISMATCH = "ADAPTIVE_ITERATION_MISMATCH"      # a window of an iteration not ended, a start of another one
+    WINDOW_DUPLICATED = "ADAPTIVE_WINDOW_DUPLICATED"        # the history records one iteration's window twice
+    WINDOWS_MISSING = "ADAPTIVE_WINDOWS_MISSING"            # windows the history recorded are not in it
+    WINDOWS_CONTRADICTED = "ADAPTIVE_WINDOWS_CONTRADICTED"  # windows that differ from the history, or it never recorded
+    START_INCONSISTENT = "ADAPTIVE_START_INCONSISTENT"      # the history says a start was kept; it is not, or not this one
+
+
+UNREADABLE = "adaptive_unreadable"     # the pauses (`last_error.kind`) of each problem
+MISSING = "adaptive_state_missing"
+INCONSISTENT = "adaptive_inconsistent"
+PAUSE_OF = {problem: UNREADABLE if problem is Problem.RECORD_UNREADABLE else MISSING
+            if problem is Problem.STATE_MISSING else INCONSISTENT for problem in Problem}
+PAUSE_KINDS = frozenset(PAUSE_OF.values())
+
+# What each problem is, in words for people; the engine and the report add what follows from it.
+PROBLEM_WORDS = {
+    Problem.RECORD_UNREADABLE: "The saved adaptive record cannot be read by this version; it is kept as it is and no count "
+                               "of iterations without progress can be shown.",
+    Problem.STATE_MISSING: "The task's adaptive record is missing, while its records show that progress tracking had "
+                           "begun (or, its history being unreadable, cannot show that it had not): the count of "
+                           "iterations without verified progress is unknown, not zero, and it is never started again "
+                           "from zero.",
+    Problem.POLICY_MISMATCH: "The task has an adaptive record, but its execution record is missing or not bound to an "
+                             "adaptive policy, which never happens to records PatchRondo saved.",
+    Problem.ITERATION_MISMATCH: "The adaptive record holds a window of an iteration the task has not ended, or the start of "
+                                "another iteration than the task's current one.",
+    Problem.WINDOW_DUPLICATED: "The history records the progress window of one iteration more than once, while a window is "
+                               "recorded once.",
+    Problem.WINDOWS_MISSING: "The history records progress windows that the adaptive record does not hold: the record may "
+                             "have been replaced by an older copy, so its count is not trusted.",
+    Problem.WINDOWS_CONTRADICTED: "The adaptive record holds windows that differ from what the history recorded for them, "
+                                  "or that the history never recorded, so its count is not trusted.",
+    Problem.START_INCONSISTENT: "The history says the start of the current iteration's window was kept, but the adaptive "
+                                "record does not hold it, or holds one that names an event the history does not have.",
+}
+
+# What showed the problem: fixed codes, kept with the pause (`Integrity.brief`).
+EVIDENCE = frozenset({"progress_window_events", "window_start_events", "adaptive_pause", "history_unreadable",
+                      "execution_record_missing", "policy_not_adaptive", "window_after_current", "start_of_another",
+                      "window_not_in_history", "window_differs", "start_missing", "start_reference_missing"})
+
+
+@dataclass(frozen=True)
+class Integrity:
+    """A problem of a task's adaptive record against its other records. Codes, iterations and fixed words only."""
+    problem: Problem
+    iterations: tuple[int, ...] = ()
+    evidence: tuple[str, ...] = ()
+    reason: str | None = None          # what the strict reading said, for a record that cannot be read
+
+    @property
+    def kind(self) -> str:
+        return PAUSE_OF[self.problem]
+
+    @property
+    def words(self) -> str:
+        return PROBLEM_WORDS[self.problem]
+
+    def brief(self) -> dict:
+        """What a pause and its event keep: the code, the iterations concerned and what showed it."""
+        return {"code": str(self.problem), "iterations": list(self.iterations[:LIST_ITERATIONS]),
+                "evidence": list(self.evidence)}
+
+
+LIST_ITERATIONS = 100
+
+
+def _same(saved, value) -> bool:
+    return type(saved) is type(value) and saved == value
+
+
+def _agrees(item: Window, entry: dict) -> bool:
+    """Whether a recorded window says what its `progress_window` event said of it; a field the event lacks is not compared."""
+    said = entry.get("window") if isinstance(entry.get("window"), dict) else {}
+    pairs = ((entry, "streak", item.streak), (said, "cause", str(item.cause)), (said, "verified_progress", item.progressed),
+             (said, "regression", item.regressed), (said, "classification", item.classification))
+    return all(name not in source or _same(source[name], value) for source, name, value in pairs)
+
+
+def integrity(state, record: execution.ExecutionRecord | None, *, policy_known: bool = True) -> Integrity | None:
+    """What keeps the adaptive record of a task from being relied on, if anything. Pure; reads `state` only.
+
+    `record` is the task's execution record (None without one);
+    `policy_known` False when it could not be read, so that the policy is not
+    judged (the run pauses for that record first). None when the record can
+    be relied on, or when the task has none and nothing shows it had one.
+    Never a count: whatever is found, the caller keeps every record as it is.
+    """
+    try:
+        kept = load(state)
+    except InvalidRecord as exc:
+        return Integrity(Problem.RECORD_UNREADABLE, reason=str(exc))
+    task = state.get("id")
+    current = state["iteration"] if type(state.get("iteration")) is int else None
+    history = state.get("history")
+    readable = isinstance(history, list)
+    events = [entry for entry in history if isinstance(entry, dict) and entry.get("task_id") in (None, task)] \
+        if readable else []
+    windows_told = [entry for entry in events if entry.get("event") == "progress_window"]
+    told = [entry["iteration"] for entry in windows_told if type(entry.get("iteration")) is int]
+    starts: dict[int, set[str]] = {}
+    for entry in events:
+        if entry.get("event") == "development_started" and type(entry.get("iteration")) is int \
+                and type(entry.get(WINDOW_MARK)) is str and entry[WINDOW_MARK] in set(Start):
+            starts.setdefault(entry["iteration"], set()).add(entry[WINDOW_MARK])
+    error = state.get("last_error") if isinstance(state.get("last_error"), dict) else {}
+    halted = error.get("kind") in HALTS or any(entry.get("event") == "task_paused" and entry.get("reason") in HALTS
+                                               for entry in events)
+
+    if kept is None:
+        bound = policy_known and threshold_of(record) is not None
+        shown = tuple(name for name, found in (("progress_window_events", bool(windows_told)),
+                                               ("window_start_events", bool(starts)), ("adaptive_pause", halted),
+                                               ("history_unreadable", not readable and bound)) if found)
+        if not shown:
+            return None  # before tracking began, or never adaptive: nothing to conceal
+        return Integrity(Problem.STATE_MISSING, tuple(sorted(set(told) | set(starts))), shown)
+
+    if policy_known and threshold_of(record) is None:
+        return Integrity(Problem.POLICY_MISMATCH,
+                         evidence=("execution_record_missing" if record is None else "policy_not_adaptive",))
+    recorded = [item.iteration for item in kept.windows]
+    start = kept.baseline.boundary.iteration if kept.baseline is not None else None
+    if current is not None:
+        # A window is recorded in the write that starts the next iteration; a start is kept for the current one only.
+        ahead = sorted(number for number in recorded if number >= current)
+        other = start is not None and start != current
+        if ahead or other:
+            return Integrity(Problem.ITERATION_MISMATCH, tuple(sorted(set(ahead) | ({start} if other else set()))),
+                             tuple(name for name, found in (("window_after_current", bool(ahead)),
+                                                            ("start_of_another", other)) if found))
+    if not readable:
+        return None  # nothing to compare with; the record, read strictly, stays the authority
+    twice = sorted({number for number in told if told.count(number) > 1})
+    if twice:
+        return Integrity(Problem.WINDOW_DUPLICATED, tuple(twice), ("progress_window_events",))
+    # Every iteration whose start was taken and that ended has its window: it was recorded with the next iteration.
+    expected = set(told) | {number for number in starts if current is None or number < current}
+    missing = sorted(expected - set(recorded))
+    if missing:
+        return Integrity(Problem.WINDOWS_MISSING, tuple(missing),
+                         tuple(name for name, found in (("progress_window_events", bool(set(missing) & set(told))),
+                                                        ("window_start_events", bool(set(missing) - set(told)))) if found))
+    unrecorded = sorted(set(recorded) - set(told))
+    said = {entry["iteration"]: entry for entry in windows_told if type(entry.get("iteration")) is int}
+    differing = [number for number in recorded if number in said and not _agrees(kept.window(number), said[number])]
+    if unrecorded or differing:
+        return Integrity(Problem.WINDOWS_CONTRADICTED, tuple(sorted(set(unrecorded) | set(differing))),
+                         tuple(name for name, found in (("window_not_in_history", bool(unrecorded)),
+                                                        ("window_differs", bool(differing))) if found))
+    if current is not None and starts.get(current, set()) & KEPT_STARTS and start is None:
+        return Integrity(Problem.START_INCONSISTENT, (current,), ("start_missing",))
+    if kept.baseline is not None and kept.baseline.last_event is not None \
+            and kept.baseline.last_event not in {entry.get("id") for entry in history if isinstance(entry, dict)}:
+        return Integrity(Problem.START_INCONSISTENT, (start,), ("start_reference_missing",))
+    return None
 
 
 # --- rulings -------------------------------------------------------------------------------------------------------

@@ -1828,6 +1828,74 @@ gate, and no read starts an agent or writes a record.
   configuration's names only. 4 new mutation protections (`center:`, 580 in
   all).
 
+### Adaptive Execution: an adaptive record that began is never lost, lowered or escaped — November 22, 2026
+
+Phase 2.5, Release Hardening (the user's Step 15A). It removes the
+release-blocking limitation of Steps 12-14. Before, a run did not notice that
+a task's `adaptive` record had been removed, or put back as an older copy:
+it read a missing record as a task that never had one and started the count
+of iterations without verified progress again from zero (a task that had
+paused after two such iterations ran on, recorded its next window with a
+count of 1 and never paused again), and an older copy was trusted as it was.
+The execution report already showed no count for such a task, while its
+Resume was offered and started agents.
+
+- **One rule, read only** (`adaptive.integrity`, `core._integrity`): the
+  adaptive record is checked against what was saved in the same checkpoints
+  (each window's `progress_window` event: its iteration, count, cause,
+  progress, regression and classification; the pauses only a window gives),
+  against the policy the task is bound to, and against the task's
+  iteration. Fixed codes: `ADAPTIVE_RECORD_UNREADABLE`,
+  `ADAPTIVE_STATE_MISSING` (none, while those records show tracking began,
+  or a history that cannot be read cannot show that it had not),
+  `ADAPTIVE_POLICY_MISMATCH` (one, while the execution record is missing or
+  not bound to an adaptive policy), `ADAPTIVE_ITERATION_MISMATCH`,
+  `ADAPTIVE_WINDOW_DUPLICATED`, `ADAPTIVE_WINDOWS_MISSING`,
+  `ADAPTIVE_WINDOWS_CONTRADICTED` (a window that differs from its event, or
+  that no event recorded) and `ADAPTIVE_START_INCONSISTENT`. History events
+  are read only to refuse, never to count or to allow anything, and nothing
+  is rebuilt from them: they do not hold whole windows.
+- **Fail closed.** A run, a Resume, a quota retry and a request for tests
+  pause before any environment check, agent call, continuation, charge,
+  window or iteration: `adaptive_unreadable` (as before),
+  `adaptive_state_missing` or `adaptive_inconsistent`, with the code, the
+  iterations concerned and what showed it in `last_error.integrity` and in
+  the `task_paused` event. Every record stays as it was, and a Resume while
+  the same problem holds returns the saved state. The check reads no
+  configuration: turning the project's execution section off does not lift
+  it, and a task stays bound to its adaptive policy.
+- **A start named in the history.** `development_started` of a task bound
+  to an adaptive policy says what became of its window's start
+  (`adaptive_window`: `started`, `kept` by a Resume, or `unavailable`), and
+  a start that cannot be observed now keeps the record (without a start, so
+  the window is not counted, as before) instead of leaving none. A record
+  lost before its first window, or a start lost from it, is found that way.
+  Tasks saved by earlier versions, whose events name no start, are read as
+  they were.
+- **The same answer everywhere.** `core.resume_outlook` gains `refuses`
+  (the integrity pause a run would make before any agent call, also for an
+  unreadable or missing execution record) and `adaptive`; the execution
+  report takes its `ADAPTIVE_*` issues from the same rule, shows no count
+  and offers no Resume the engine would refuse ("A Resume would pause before
+  any agent call"), and the issues are no longer marked release-blocking.
+  The Execution tab names each code, says that no agent was called and that
+  the count is unknown, not zero, and shows the saved code among the pause's
+  technical details.
+- What cannot be detected from a task's own state is documented, not
+  claimed: `state.json` put back whole as an older copy of itself, and a
+  history cut back together with the record it describes.
+- Tests: `tests/test_adaptive_integrity.py` (24: legitimate absence, valid
+  records at each point of tracking, every problem built by hand, the
+  engine with the emulated CLI: no call, check, charge, window or iteration
+  beside a problem, idempotent Resumes, the count kept when the record is
+  put back, the project's section turned off, a start never observed, an
+  interrupted checkpoint write, a continuation and a quota retry that were
+  due, a request for tests; the report and the outlook agreeing with the
+  engine). Hand-built report states and the `regression` fixture now save
+  each window's event, as the engine does; a new `rolled_back` fixture and
+  browser checks in the `execution` scenario. 22 new mutation protections
+  (`adaptive:`), two `report:` ones pointed at the shared rule (602 in all).
+
 ### Documentation alignment — October 17, 2026
 
 - Group Phase 1 under 0.3.0 in development, preserving all dated entries,

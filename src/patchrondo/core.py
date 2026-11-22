@@ -724,26 +724,54 @@ def _execution_unreadable(state: dict) -> bool:
     return False
 
 
+class AdaptiveIntegrity(AgentFailure):
+    """The adaptive record of a task cannot be relied on (Step 15A): nothing is counted, started or replaced."""
+
+    def __init__(self, message: str, found: adaptive.Integrity):
+        super().__init__(message, found.kind)
+        self.integrity = found
+
+
+def _integrity(state: dict) -> adaptive.Integrity | None:
+    """What keeps the task's adaptive record from being relied on (`adaptive.integrity`), if anything. Reads only."""
+    try:
+        executing, known = execution.load(state), True
+    except execution.InvalidRecord:
+        executing, known = None, False  # the run pauses with `execution_unreadable` first; the policy is not judged
+    return adaptive.integrity(state, executing, policy_known=known)
+
+
+def _integrity_message(found: adaptive.Integrity) -> str:
+    if found.problem is adaptive.Problem.RECORD_UNREADABLE:
+        return (f"The saved adaptive record of this task cannot be read: {found.reason}. Nothing replaced it and no "
+                "agent was called. Open the task with the version that saved it, or put back its state.json, then resume.")
+    where = f" Iterations concerned: {', '.join(map(str, found.iterations[:20]))}." if found.iterations else ""
+    return (f"{found.words}{where} Nothing replaced it, nothing was counted and no agent was called. Put back the task's "
+            "state.json as PatchRondo saved it, or create a follow-up task.")
+
+
 def _adaptive(state: dict) -> adaptive.AdaptiveRecord | None:
-    """The task's adaptive record (Step 12), None for a task without one. One this version cannot read pauses the run.
+    """The task's adaptive record (Step 12), None for a task without one. One that cannot be relied on pauses the run.
 
-    A count of iterations without verified progress that cannot be read is
-    never started again from zero: that would hide what it held.
+    A count of iterations without verified progress that cannot be read, is
+    missing after tracking began or disagrees with the task's other records
+    (Step 15A, `adaptive.integrity`) is never started again from zero: that
+    would hide what it held.
     """
-    try:
-        return adaptive.load(state)
-    except adaptive.InvalidRecord as exc:
-        raise AgentFailure(f"The saved adaptive record of this task cannot be read: {exc}. Nothing replaced it and no "
-                           "agent was called. Open the task with the version that saved it, or put back its state.json, "
-                           "then resume.", "adaptive_unreadable") from exc
+    found = _integrity(state)
+    if found is not None:
+        raise AdaptiveIntegrity(_integrity_message(found), found)
+    return adaptive.load(state)
 
 
-def _adaptive_unreadable(state: dict) -> bool:
-    try:
-        adaptive.load(state)
-    except adaptive.InvalidRecord:
-        return True
-    return False
+def _adaptive_holds(state: dict, error: dict) -> bool:
+    """Whether the problem a task paused for (`adaptive_unreadable`, `adaptive_state_missing`, `adaptive_inconsistent`)
+    still holds, as it was saved: same pause, and the same code when the pause saved one. Reads only."""
+    found = _integrity(state)
+    if found is None or found.kind != error.get("kind"):
+        return False
+    saved = error.get("integrity")
+    return not isinstance(saved, dict) or saved.get("code") == str(found.problem)
 
 
 def _uncertain_attempt(state: dict) -> execution.AttemptRecord | None:
@@ -1071,26 +1099,33 @@ def _halt_message(ruling: adaptive.Ruling) -> str:
 
 
 def _start_window(path: Path, state: dict, workspace: Path, cfg: dict,
-                  executing: execution.ExecutionRecord | None) -> None:
+                  executing: execution.ExecutionRecord | None) -> dict:
     """The start of this iteration's window, kept once per iteration for a task bound to an adaptive policy.
 
     Taken before the developer is called, after the evidence that no longer
     applies was invalidated; saved with the checkpoint that follows. Reads
     only: an observation that cannot be made keeps no start, and the window
-    is then not counted (`adaptive.Cause.BASELINE_UNAVAILABLE`).
+    is then not counted (`adaptive.Cause.BASELINE_UNAVAILABLE`); the record
+    is kept even then (Step 15A), so that a task that began tracking always
+    has one. Returns the detail of `development_started` that says what
+    became of the start (`adaptive.WINDOW_MARK`), empty when the policy does
+    not apply: the history then shows that tracking began.
     """
     if adaptive.threshold_of(executing) is None:
-        return
+        return {}
     record = _adaptive(state) or adaptive.AdaptiveRecord.open(state["id"])
     iteration = state["iteration"]
     kept = record.baseline
     if record.window(iteration) is not None or (kept is not None and kept.boundary.iteration == iteration):
-        return  # kept already, by this run or an earlier one: a Resume never moves the start of a window
+        # kept already, by this run or an earlier one: a Resume never moves the start of a window
+        return {adaptive.WINDOW_MARK: str(adaptive.Start.KEPT)}
     try:
         seen = progress.observe(path, state, workspace, cfg=cfg)
     except (OSError, ValueError, RuntimeError):
-        return
+        state[adaptive.KEY] = record.to_dict()
+        return {adaptive.WINDOW_MARK: str(adaptive.Start.UNAVAILABLE)}
     state[adaptive.KEY] = record.started(progress.Baseline.of(seen)).to_dict()
+    return {adaptive.WINDOW_MARK: str(adaptive.Start.STARTED)}
 
 
 def _keep_calls(state: dict) -> None:
@@ -2169,6 +2204,8 @@ def _failure(exc: BaseException, state: dict, at: datetime) -> dict:
         error["reconciliation"] = exc.assessment.brief()  # what was shown and what is not known: codes, never a PID
     if isinstance(exc, ProgressHalted):
         error["adaptive"] = exc.ruling.brief()  # why the policy paused, from which windows and records: codes and IDs
+    if isinstance(exc, AdaptiveIntegrity):
+        error["integrity"] = exc.integrity.brief()  # what keeps the adaptive record from being relied on: codes only
     provider = getattr(exc, "provider", None)
     if kind == "quota":
         provider = provider or state["developer" if state["phase"] == "develop" else "reviewer"]
@@ -2357,12 +2394,20 @@ def resume_outlook(path: Path, state: dict, cfg: dict | None, live: bool) -> dic
     budget refuses it. `waits` is the kind of an execution pause for which
     `run_task` would return the saved state as it is, asking the same
     predicates in the same order (`_execution_unreadable`, `_still_uncertain`,
-    `_record_missing`, `_adaptive_unreadable`, `_policy_missing`, then the
+    `_record_missing`, `_adaptive_holds`, `_policy_missing`, then the
     refusal); None when none holds, or when it cannot be told (`cfg` None:
     the configuration cannot be read). Nothing is written, locked, checked or
     started: no event, no environment check, no provider call. `live` is
     what a run started from this process would be (`not providers.simulated()`).
     `record_missing` is `_record_missing`: attempt folders without a record.
+
+    `refuses` (Step 15A) is the kind of the integrity pause a run would make
+    before any agent call, whatever the task paused for: the first of
+    `execution_unreadable`, `execution_record_missing` and the adaptive
+    record's problem (`adaptive.integrity`), in the order `run_task` checks
+    them (an uncertain attempt is settled before them and may pause the run
+    first); None when none holds. `adaptive` is that problem as a pause
+    keeps it (`Integrity.brief`), whichever comes first.
     """
     refusal = _refusal(state, cfg or {}, path, live)
     error = state.get("last_error")
@@ -2370,11 +2415,16 @@ def resume_outlook(path: Path, state: dict, cfg: dict | None, live: bool) -> dic
     holds = {"execution_unreadable": lambda: _execution_unreadable(state),
              "attempt_uncertain": lambda: _still_uncertain(path, state),
              "execution_record_missing": lambda: _record_missing(path, state),
-             "adaptive_unreadable": lambda: _adaptive_unreadable(state),
+             **{name: lambda: _adaptive_holds(state, error) for name in adaptive.PAUSE_KINDS},
              "execution_policy_missing": lambda: cfg is not None and _policy_missing(state, cfg),
              "budget_exhausted": lambda: refusal is not None}
     waits = kind if kind in holds and holds[kind]() else None
-    return {"refusal": refusal, "waits": waits, "record_missing": _record_missing(path, state)}
+    missing = _record_missing(path, state)
+    found = _integrity(state)
+    refuses = ("execution_unreadable" if _execution_unreadable(state) else "execution_record_missing" if missing
+               else found.kind if found is not None else None)
+    return {"refusal": refusal, "waits": waits, "record_missing": missing, "refuses": refuses,
+            "adaptive": None if found is None else found.brief()}
 
 
 def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = False,
@@ -2452,12 +2502,12 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                 (error.get("kind") == "execution_unreadable" and _execution_unreadable(state))
                 or (error.get("kind") == "attempt_uncertain" and _still_uncertain(path, state))
                 or (error.get("kind") == "execution_record_missing" and _record_missing(path, state))
-                or (error.get("kind") == "adaptive_unreadable" and _adaptive_unreadable(state))
+                or (error.get("kind") in adaptive.PAUSE_KINDS and _adaptive_holds(state, error))
                 or (error.get("kind") == "execution_policy_missing" and _policy_missing(state, cfg))):
             # Idempotent Resume: while the execution record cannot be read or is missing, a recorded task has no
             # policy, a call may still be running (nothing shows it ended, Step 09) and nobody released it, or the
-            # adaptive record cannot be read (Step 12), a run may do nothing: no event, no environment check, no
-            # provider call.
+            # adaptive record cannot be read (Step 12), is missing after tracking began or disagrees with the task's
+            # other records (Step 15A), a run may do nothing: no event, no environment check, no provider call.
             return state
         refusal = _refusal(state, cfg, path, live)
         if state["status"] == "paused" and isinstance(error, dict) and error.get("kind") == "budget_exhausted" \
@@ -2495,7 +2545,8 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
         try:
             _settle_attempts(path, state)  # no call starts while one of an earlier run may still be running
             _require_record(path, state)  # a task that had a record never runs as if it had none
-            _adaptive(state)  # Step 12: a count of iterations that cannot be read is never started again from zero
+            _adaptive(state)  # Step 12: a count of iterations that cannot be read is never started again from zero;
+            # Step 15A: nor one missing after tracking began, or disagreeing with the task's other records
             if state["phase"] != "validate":
                 # A task created before criteria were tracked gets them here, with nothing taken as verified.
                 record, _ = sync()
@@ -2513,8 +2564,8 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                 if state["phase"] == "develop":
                     settings, executing = _step_settings(root, home, cfg, state, "developer")
                     record, _ = sync(developing=True)
-                    _start_window(path, state, workspace, cfg, executing)  # Step 12: saved with the event below
-                    _event(state, "development_started", **_configured(settings))
+                    window = _start_window(path, state, workspace, cfg, executing)  # Step 12: saved with the event below
+                    _event(state, "development_started", **_configured(settings), **window)
                     _save(path, state)
                     context = _context(home, cfg, path, state, workspace, "developer")
                     work = record.developer_brief()
@@ -2643,7 +2694,8 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
             _event(state, "task_paused", reason=state["last_error"]["kind"],
                    **({"gate": gate.brief_of(state["gate"])} if held else {}),
                    **({"budget": state["last_error"]["budget"]} if "budget" in state["last_error"] else {}),
-                   **({"adaptive": state["last_error"]["adaptive"]} if "adaptive" in state["last_error"] else {}))
+                   **({"adaptive": state["last_error"]["adaptive"]} if "adaptive" in state["last_error"] else {}),
+                   **({"integrity": state["last_error"]["integrity"]} if "integrity" in state["last_error"] else {}))
             # The retry plan is saved with the pause, before the lock is released. A retry no budget could take is
             # never planned: the refusal of the step's next call is read from the record as this failure left it.
             try:
@@ -2822,6 +2874,7 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
         try:
             _settle_attempts(path, state)  # no call starts while one of the task may still be running
             _require_record(path, state)  # a task that had a record is never asked as if it had none
+            _adaptive(state)  # Step 15A: nor one whose count of iterations cannot be relied on
             settings = _agent_settings(root, home, cfg, state, "developer")
             record = _execution(state)
             if record is not None:

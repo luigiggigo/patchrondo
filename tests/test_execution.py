@@ -391,7 +391,8 @@ class LegacyTests(unittest.TestCase):
         confirmation of a resumed session reads its attempt (`_confirm_resumed`); the choice is written by `_attempt`
         only. Since Step 11 `progress.py` loads the record to observe a task's attempts: loading, enums and the
         patterns of IDs and fingerprints, nothing that makes, changes or releases an attempt
-        (`test_progress.StructureTests`)."""
+        (`test_progress.StructureTests`). Since Step 15A `core._integrity` loads it so that `adaptive.integrity` can
+        judge the policy an adaptive record must be bound to: loading only."""
         users = {}
         for source in sorted(SOURCES.glob("*.py")):
             if source.name == "execution.py":
@@ -441,7 +442,7 @@ class LegacyTests(unittest.TestCase):
                           "draft_tests", "_attempt_of_draft", "_policy_of_project", "_make_draft", "_policy_missing",
                           "_record_missing", "_next_call", "_continued", "_assessment", "_mark", "_launch_record",
                           "_held_of", "diagnose_attempt", "_due", "_resumed", "_tree_declined", "_native_requested",
-                          "_captures", "_native", "_confirm_resumed", "_start_window"})
+                          "_captures", "_native", "_confirm_resumed", "_start_window", "_integrity"})
         self.assertIn(("validate_config", "settings_of"), users["core.py"])
 
 

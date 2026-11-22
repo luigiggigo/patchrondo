@@ -56,6 +56,18 @@ def windows(*items: adaptive.Window, task: str = TASK) -> AdaptiveRecord:
     return record
 
 
+def told(record: AdaptiveRecord, threshold: int = 2, first: int = 1) -> list[dict]:
+    """The `progress_window` events the engine saves with these windows, one per window, numbered from `first`."""
+    events = []
+    for number, item in enumerate(record.windows):
+        upto = dataclasses.replace(record, windows=record.windows[:number + 1], baseline=None, calls=())
+        events.append({"version": 1, "id": f"WE-{first + number:04d}", "task_id": record.task_id,
+                       "event": "progress_window", "at": "2026-11-11T10:00:00+00:00", "iteration": item.iteration,
+                       "phase": "review", **adaptive.decide(upto, threshold, item.iteration).brief(limits=False),
+                       **item.event()})
+    return events
+
+
 def ruled(*items: adaptive.Window, threshold: int = 2) -> adaptive.Ruling:
     record = windows(*items)
     return adaptive.decide(record, threshold, record.windows[-1].iteration)
@@ -781,8 +793,11 @@ class StructureTests(unittest.TestCase):
         users = {function.name for function in ast.walk(tree) if isinstance(function, ast.FunctionDef)
                  for node in ast.walk(function) if isinstance(node, ast.Attribute)
                  and isinstance(node.value, ast.Name) and node.value.id == "adaptive"}
-        self.assertEqual(users, {"_adaptive", "_adaptive_unreadable", "_start_window", "_keep_calls", "_end_window",
-                                 "_halt_message", "__init__", "_attempt", "_next_call"})
+        # Step 15A: the integrity of the record (`_integrity`, its message, the idempotent Resume of its pauses in
+        # `run_task` and `resume_outlook`): reading and refusing only.
+        self.assertEqual(users, {"_adaptive", "_start_window", "_keep_calls", "_end_window", "_halt_message", "__init__",
+                                 "_attempt", "_next_call", "_integrity", "_integrity_message", "run_task",
+                                 "resume_outlook"})
 
 
 if __name__ == "__main__":

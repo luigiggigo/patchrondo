@@ -213,7 +213,8 @@ reach a synthetic executable only; the runner refuses to start while a real
 `claude` or `codex` is reachable. Fourteen scenarios compare the page with the
 files on disk: the Execution Center of a real run with Adaptive Execution and
 of saved states of every kind (continuations, an exhausted budget, unknown
-usage, stagnation, a regression, a missing adaptive record, a corrupt record,
+usage, stagnation, a regression, a missing adaptive record whose Resume is
+not offered, a pause on an older adaptive record, a corrupt record,
 an uncertain call, calls loaded in pages), its polling through a 409, a lost
 connection and a slow answer, one submission of three presses, a Resume the
 backend refuses, and Settings → Execution with a configuration refused and a

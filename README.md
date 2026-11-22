@@ -86,7 +86,10 @@ Progress & Stagnation Detection, has its first parts in the source for tasks
 that opt into adaptive execution: progress signals and a stagnation policy
 (Phase 2.5, Steps 11-12), and an **Execution** tab that shows each recorded
 task's agent calls, budgets, progress and pause, with the project's execution
-settings in Settings (Steps 13-14; see the [roadmap](docs/ROADMAP.md)).
+settings in Settings (Steps 13-14; see the [roadmap](docs/ROADMAP.md)). A task
+whose saved count of iterations without progress is missing or does not match
+its other records pauses before any agent call instead of counting from zero
+(Step 15A).
 The separate 0.35 Evidence Engine proposal already has a verification runner,
 provenance and invalidation, the acceptance gate, and a **Verification Center** with **evidence bundles** in
 the source; it is not that next phase. The Verification tab of a task says

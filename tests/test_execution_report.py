@@ -419,7 +419,7 @@ class BudgetTests(unittest.TestCase):
 class ProgressTests(unittest.TestCase):
     def test_verified_progress_names_its_records_and_starts_the_count_again(self):
         record = test_adaptive.windows(test_adaptive.flat(1), test_adaptive.flat(2, progressed=True))
-        view = execreport.build(state_of(opened(), adaptive_record=record, iteration=3))
+        view = execreport.build(state_of(opened(), adaptive_record=record, history=test_adaptive.told(record), iteration=3))
         progress = view["progress"]
         self.assertEqual((progress["state"], progress["streak"], progress["threshold"], progress["streak_basis"]),
                          ("tracked", 0, 2, "adaptive_record"))
@@ -432,7 +432,8 @@ class ProgressTests(unittest.TestCase):
         active = dataclasses.replace(test_adaptive.flat(1), classification="OBSERVED_ACTIVITY", files_changed=True)
         unverified = dataclasses.replace(test_adaptive.flat(2, cause=adaptive.Cause.VERIFICATION_NOT_RUN),
                                          classification="OBSERVED_ACTIVITY", files_changed=True, verification_ran=False)
-        view = execreport.build(state_of(opened(), adaptive_record=test_adaptive.windows(active, unverified), iteration=3))
+        record = test_adaptive.windows(active, unverified)
+        view = execreport.build(state_of(opened(), adaptive_record=record, history=test_adaptive.told(record), iteration=3))
         progress = view["progress"]
         self.assertEqual((progress["classification"], progress["last_verified_progress"], progress["streak"]),
                          ("OBSERVED_ACTIVITY", None, 1))
@@ -444,8 +445,9 @@ class ProgressTests(unittest.TestCase):
         record = test_adaptive.windows(test_adaptive.flat(1, progressed=True), test_adaptive.flat(2, regressed=True))
         ruling = adaptive.decide(record, 2, 2)
         error = {"kind": "regression", "message": core._halt_message(ruling), "adaptive": ruling.brief()}
-        history = [event(1, "progress_window", iteration=2, phase="review", **ruling.brief(limits=False),
-                         **record.windows[-1].event())]
+        history = test_adaptive.told(record)  # each window's event, as the engine saves it with the window
+        self.assertEqual(history[-1], event(2, "progress_window", iteration=2, phase="review", at=history[-1]["at"],
+                                            **ruling.brief(limits=False), **record.windows[-1].event()))
         view = execreport.build(state_of(opened(), adaptive_record=record, history=history, iteration=3, last_error=error))
         self.assertEqual((view["blocker"]["kind"], view["blocker"]["source"], view["blocker"]["message_from"]),
                          ("regression", "execution", "engine"))
@@ -453,7 +455,7 @@ class ProgressTests(unittest.TestCase):
                          ("PAUSE_REGRESSION", ["E-0002"]))
         decided = view["progress"]["last_decision"]
         self.assertEqual((decided["source"], decided["event_id"], decided["course"], decided["reason"]),
-                         ("progress_window", "WE-0001", "PAUSE_REGRESSION", "regression"))
+                         ("progress_window", "WE-0002", "PAUSE_REGRESSION", "regression"))
         self.assertEqual(decided["recommendation"], adaptive.RECOMMENDATIONS[adaptive.Reason.REGRESSION])
         self.assertTrue(view["progress"]["latest_window"]["regression"])
         self.assertEqual(view["verification"]["references"], ["E-0002"])
@@ -471,7 +473,7 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(view["progress"]["windows_in_history"], [1, 2])
         issue = view["integrity"]["issues"][0]
         self.assertEqual((view["integrity"]["status"], issue["code"], issue["release_blocking"]),
-                         ("error", "ADAPTIVE_STATE_MISSING", True))
+                         ("error", "ADAPTIVE_STATE_MISSING", False))  # Step 15A: a run refuses it; no longer a limitation
         self.assertIn("unknown, not zero", issue["message"])
         self.assertIn("ADAPTIVE_STATE_MISSING", "\n".join(execreport.rows(removed)))
         # An older copy, with fewer windows than the history recorded, is not counted either.
@@ -533,7 +535,11 @@ class RecordTests(unittest.TestCase):
         state["history"] = "not a list"
         view = execreport.build(state)
         self.assertEqual(view["attempts"]["total"], 1)
-        self.assertEqual([item["code"] for item in view["integrity"]["issues"]], ["HISTORY_UNREADABLE"])
+        # Step 15A: a task bound to an adaptive policy, without its adaptive record, whose history cannot show that no
+        # window was recorded: its count is unknown, never zero.
+        self.assertEqual([item["code"] for item in view["integrity"]["issues"]],
+                         ["HISTORY_UNREADABLE", "ADAPTIVE_STATE_MISSING"])
+        self.assertEqual((view["progress"]["integrity"]["evidence"], view["progress"]["streak"]), (["history_unreadable"], None))
         self.assertIsNone(view["progress"]["last_decision"])
 
 

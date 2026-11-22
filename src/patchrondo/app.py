@@ -1756,7 +1756,7 @@ class App:
         return execreport.build(
             state, **reads, record_missing=outlook["record_missing"], stale=stale, configured=configured,
             admission={"checked": state.get("phase") in ("develop", "review"), "refusal": outlook["refusal"]},
-            resume={"waits": outlook["waits"]})
+            resume={"waits": outlook["waits"], "refuses": outlook["refuses"]})
 
     def execution_attempts(self, project: Project, task_id, query: dict) -> dict:
         """One page of a task's attempts, by attempt number."""

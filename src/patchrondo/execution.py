@@ -270,7 +270,10 @@ ENGINE_KINDS = frozenset({"tests_disabled", "verification_error", "verification_
                           # Step 09: an uncertain attempt was found ended and reconciled; the user resumes.
                           "attempt_reconciled",
                           # Step 12: at the end of an iteration, before the next one starts (`adaptive.py`).
-                          "no_progress", "regression", "adaptive_unreadable"})
+                          "no_progress", "regression", "adaptive_unreadable",
+                          # Step 15A: an adaptive record missing after tracking began, or not matching the task's
+                          # other records (`adaptive.integrity`), pauses before any call.
+                          "adaptive_state_missing", "adaptive_inconsistent"})
 
 
 def outcome_for_failure(kind) -> AttemptOutcome | None:

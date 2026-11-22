@@ -24,7 +24,9 @@ const WINDOWS_SHOWN = 6;
 const ORDER_KEY = "patchrondo.execution.order";
 const EXECUTION_KINDS = new Set(["attempt_uncertain", "attempt_reconciled", "attempt_folder_exists", "attempt_limit_reached",
   "execution_unreadable", "execution_record_missing", "execution_policy_missing", "budget_exhausted", "no_progress", "regression",
-  "adaptive_unreadable", "resume_unconfirmed", "process_tree_unconfirmed"]);
+  "adaptive_unreadable", "resume_unconfirmed", "process_tree_unconfirmed", "adaptive_state_missing", "adaptive_inconsistent"]);
+// The pauses of an adaptive record that cannot be relied on (Step 15A): nothing was counted and no agent was called.
+const ADAPTIVE_INTEGRITY = new Set(["adaptive_unreadable", "adaptive_state_missing", "adaptive_inconsistent"]);
 
 // A pause of the execution layer (budgets, attempts, records, the adaptive policy): the Execution tab explains it.
 export const isExecutionKind = (kind) => EXECUTION_KINDS.has(kind);
@@ -282,6 +284,9 @@ function integrityBlock(view) {
   return h("div", { class: "stack ec-integrity" },
     issues.map((issue) => callout({ tone: issue.level === "error" ? "danger" : "warn", iconName: "alert",
       title: { ADAPTIVE_STATE_MISSING: "The count of iterations without progress is unknown", ADAPTIVE_WINDOWS_MISSING: "The count of iterations without progress is not trusted",
+        ADAPTIVE_WINDOWS_CONTRADICTED: "The count of iterations without progress is not trusted", ADAPTIVE_WINDOW_DUPLICATED: "A progress window is recorded twice",
+        ADAPTIVE_ITERATION_MISMATCH: "The adaptive record is of another iteration", ADAPTIVE_POLICY_MISMATCH: "The adaptive record does not match the execution policy",
+        ADAPTIVE_START_INCONSISTENT: "The start of the current iteration's window is not on record",
         ADAPTIVE_RECORD_UNREADABLE: "The adaptive record cannot be read", EXECUTION_RECORD_UNREADABLE: "The execution record cannot be read",
         EXECUTION_RECORD_NEWER: "The execution record was written by a newer version", EXECUTION_RECORD_MISSING: "The execution record is missing",
         HISTORY_UNREADABLE: "The history cannot be read", ATTEMPT_END_NOT_IN_HISTORY: "Some earlier calls have no end on record" }[issue.code] || humanize(issue.code),
@@ -314,6 +319,11 @@ function established(view) {
   const attempt = (view.attempts?.items || []).find((item) => item.id === blocker.attempt) || null;
   if (attempt?.effects_unknown) unknown.push(`What call ${attempt.id} did to the files is not known.`);
   if (["no_progress", "regression"].includes(blocker.kind)) unknown.push("This is no verdict on the code and no result of a criterion.");
+  if (ADAPTIVE_INTEGRITY.has(blocker.kind)) {
+    facts.push("No agent was called, nothing was counted and nothing replaced the saved records.");
+    if (blocker.integrity?.iterations?.length) facts.push(`Iterations concerned: ${blocker.integrity.iterations.join(", ")}.`);
+    unknown.push("The count of iterations without verified progress: unknown, not zero.");
+  }
   return { facts, unknown };
 }
 
@@ -331,6 +341,7 @@ function blockerCard(view, task) {
     blocker.budget ? ["Refusal", `${blocker.budget.scope}.${blocker.budget.unit}: limit ${blocker.budget.limit}, used ${blocker.budget.used}, unknown ${blocker.budget.unknown}, requested ${blocker.budget.requested}`] : null,
     blocker.reconciliation ? ["Reconciliation", [blocker.reconciliation.finding, ...(blocker.reconciliation.evidence || [])].filter(Boolean).join(" · ")] : null,
     blocker.adaptive ? ["Adaptive ruling", [blocker.adaptive.course, blocker.adaptive.reason, blocker.adaptive.cause].filter(Boolean).join(" · ")] : null,
+    blocker.integrity ? ["Integrity", [blocker.integrity.code, ...(blocker.integrity.evidence || [])].filter(Boolean).join(" · ")] : null,
     blocker.retry_at ? ["Provider reset", fullDate(blocker.retry_at)] : null,
   ].filter(Boolean);
   return h("section", { class: `card ec-blocker tone-${tone}`, "aria-labelledby": "ec-blocker" },

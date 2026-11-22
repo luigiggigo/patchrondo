@@ -176,6 +176,8 @@ def regression(task: str) -> dict:
                      window(2, regressed=True, classification="REGRESSION"))
     ruling = adaptive.decide(record, 2, 2)
     history = History(task)
+    history.add("progress_window", 1, "review", **adaptive.decide(windows(task, record.windows[0]), 2, 1).brief(limits=False),
+                **record.windows[0].event())  # each window has its event, saved with it
     history.add("progress_window", 2, "review", **ruling.brief(limits=False), **record.windows[-1].event())
     error = {"kind": "regression", "message": core._halt_message(ruling), "adaptive": ruling.brief(), "source": "engine"}
     return fields(opened(task), adaptive_record=record, history=history, iteration=3, last_error=error)
@@ -188,6 +190,24 @@ def adaptive_missing(task: str) -> dict:
     history.add("progress_window", 2, "review", course="CONTINUE_ALLOWED", reason="below_threshold")
     return fields(opened(task), history=history, iteration=3,
                   last_error={"kind": "interrupted", "message": "The run was interrupted.", "source": "engine"})
+
+
+def rolled_back(task: str) -> dict:
+    """Step 15A: the adaptive record was put back as an older copy; the history recorded two windows, the record holds
+    one. A Resume paused with the problem's code before any agent call."""
+    record = windows(task, window(1), window(2))
+    history = History(task)
+    for item in record.windows:
+        history.add("progress_window", item.iteration, "review", **adaptive.decide(
+            windows(task, *record.windows[:item.iteration]), 2, item.iteration).brief(limits=False), **item.event())
+    older = windows(task, window(1))
+    found = adaptive.integrity({"id": task, "iteration": 3, "history": history.events, adaptive.KEY: older.to_dict()},
+                               opened(task))
+    assert found is not None and found.problem is adaptive.Problem.WINDOWS_MISSING
+    history.add("run_started", 3, "develop", previous_status="paused")
+    history.add("task_paused", 3, "develop", reason=found.kind, integrity=found.brief())
+    error = {"kind": found.kind, "message": core._integrity_message(found), "integrity": found.brief(), "source": "engine"}
+    return fields(opened(task), adaptive_record=older, history=history, iteration=3, last_error=error)
 
 
 def corrupt(task: str) -> dict:
@@ -225,7 +245,8 @@ def many(task: str, iterations: int = 12) -> dict:
 
 
 SCENARIOS = {"continuations": continuations, "budget": budget, "stagnation": stagnation, "regression": regression,
-             "adaptive_missing": adaptive_missing, "corrupt": corrupt, "uncertain": uncertain, "many": many}
+             "adaptive_missing": adaptive_missing, "rolled_back": rolled_back, "corrupt": corrupt, "uncertain": uncertain,
+             "many": many}
 
 
 def apply(path: Path, scenario: str, read_json, save_json) -> dict:

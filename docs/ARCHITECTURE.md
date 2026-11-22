@@ -3912,11 +3912,11 @@ cannot be read returns the saved state.
 
 - Not done here: no strategy is changed after a pause (Phase 3), no budget,
   model, permission or sandbox is changed, and the Execution Center (Steps
-  13-14) does not exist yet. A run does not detect the removal of a task's
-  `adaptive` key: its count starts again from its next window. Since Step 13
-  the execution report says so (`ADAPTIVE_STATE_MISSING`) instead of showing
-  a count; the run's behavior is a release-blocking item for the hardening
-  before Phase 2.5 completes.
+  13-14) does not exist yet. A run did not detect the removal of a task's
+  `adaptive` key: its count started again from its next window. Since Step 13
+  the execution report said so (`ADAPTIVE_STATE_MISSING`) instead of showing
+  a count; since Step 15A the run pauses before any call (see "Adaptive
+  state integrity (Step 15A)" below).
 - Tests: `tests/test_adaptive.py` (windows built by hand: each cause, the
   count, the threshold, regression, stale and contradictory evidence,
   findings, determinism; a kept start assessed as the start itself; the
@@ -3972,10 +3972,10 @@ are added, never renamed or given another meaning, within a version):
 | `attempts` | `total`, `from_history` and the last 20, by attempt number |
 | `budgets` | Each line of the task's and the step's budgets (limit, charged, unknown charges, remaining, `state`: `available`, `insufficient`, `exhausted`, `unknown_charge`, `unlimited`), the saved refusal of a `budget_exhausted` pause with the engine's message, whether the next call would be admitted, and usage observed apart from charges |
 | `continuation` | Whether the bound policy opts in, and the continuation decisions of the history (started or declined, with fixed codes and words) |
-| `progress` | `state` (`not_applicable`, `no_window_recorded`, `tracked`, `unavailable`), threshold, count and its basis, the latest window's classification, every window, the window under way, the last verified progress, the last adaptive decision with its recommendation, the checks whose evidence no longer counts |
-| `blocker` | The pause: kind, source, provider, message, the attempt that may still run, refusal, reconciliation codes, ruling |
+| `progress` | `state` (`not_applicable`, `no_window_recorded`, `tracked`, `unavailable`), threshold, count and its basis, the latest window's classification, every window, the window under way, the last verified progress, the last adaptive decision with its recommendation, the checks whose evidence no longer counts; since Step 15A `integrity`, the adaptive record's problem (code, iterations, evidence) |
+| `blocker` | The pause: kind, source, provider, message, the attempt that may still run, refusal, reconciliation codes, ruling; since Step 15A the saved `integrity` of an adaptive record's pause |
 | `verification` | The saved gate's ID, decision and next action; the ledger records of the latest window; stale evidence |
-| `actions` | `resume`, `stop`, `diagnose_attempt`, `release_attempt` (CLI only), `open_verification`, `view_logs`, and `amend_budget`, `change_execution_policy` shown as unavailable: each with `available`, `via` and why not |
+| `actions` | `resume`, `stop`, `diagnose_attempt`, `release_attempt` (CLI only), `open_verification`, `view_logs`, and `amend_budget`, `change_execution_policy` shown as unavailable: each with `available`, `via` and why not; since Step 15A `resume` is unavailable when a run would pause before any agent call (`resume.refuses`) |
 | `integrity` | `ok`, `warning` or `error` with coded issues, each saying whether it blocks a release |
 | `words` | Fixed English sentences for the codes above |
 | `revision` | A digest of the whole view: equal for equal inputs |
@@ -3999,12 +3999,14 @@ was kept, and its logs. A reviewer's answer asking for changes is
 events while its adaptive record is missing has no count to show
 (`ADAPTIVE_STATE_MISSING`, `streak: null`), and one whose record lacks
 windows the history recorded is not trusted either
-(`ADAPTIVE_WINDOWS_MISSING`). Both block a release: the run itself still
-starts the count again from zero (Step 12's limitation), and only the
-hardening before Phase 2.5 completes may change that; no second writer of
-the adaptive record was added. Before any window was recorded nothing can
-be concealed: `no_window_recorded` with a count of 0. A missing execution
-record of a task whose runs or history show recorded calls is
+(`ADAPTIVE_WINDOWS_MISSING`). At Step 13 both blocked a release, since the
+run itself still started the count again from zero (Step 12's limitation);
+since Step 15A the report takes every `ADAPTIVE_*` issue from the engine's
+own rule (`adaptive.integrity`), the run pauses before any call, and none
+blocks a release any more. No second writer of the adaptive record was
+added. Before any window was recorded nothing can be concealed:
+`no_window_recorded` with a count of 0. A missing execution record of a
+task whose runs or history show recorded calls is
 `EXECUTION_RECORD_MISSING`, never `legacy`.
 
 **Routes**, all `GET`, behind the session token and the Host check, through
@@ -4165,8 +4167,8 @@ yes or no. Saved messages and agent-reported values are inserted as text.
 - Not done here: budget amendments, a release from the dashboard, Stop on
   native Windows, native resume for real providers, new continuation
   triggers or policies, Strategy Recovery (Phase 3), changes to the gate.
-  The run's restart of a missing adaptive record from zero stays the
-  release-blocking item for Step 15.
+  The run's restart of a missing adaptive record from zero was the
+  release-blocking item for Step 15; Step 15A removed it.
 - Tests: `tests/test_execution_center.py` (settings shown with the profiles,
   defaults without a section, a profile and a custom table written whole,
   ten refused sections with nothing written, a task bound to Standard that
@@ -4190,3 +4192,118 @@ yes or no. Saved messages and agent-reported values are inserted as text.
   the configuration's names only (`settings_of`, `ExecutionSettings`,
   `ExecutionLimits`, `PROFILES`, `NO_PROGRESS_WINDOWS`, `HARD_LIMITS`,
   `KEY`). 4 new mutation protections (`center:`, 580 in all).
+
+### Adaptive state integrity (Step 15A)
+
+November 22, 2026, the first part of the release hardening. The adaptive
+record (`state["adaptive"]`) is the one authority on the count of iterations
+without verified progress. Until this step a run read a missing record as a
+task that never had one: a task that had paused after two such iterations
+was resumed, recorded its next window with a count of 1 and never paused
+again, and an older copy of the record was trusted as it was. The record
+cannot be rebuilt from the task's other records (they hold no complete
+window: lists are bounded, fingerprints shortened, ledger heads absent), so
+nothing is rebuilt. What those records can do is show that a count existed,
+because they are saved in the same checkpoints as the record.
+
+**The rule** (`adaptive.integrity(state, record, policy_known)`, pure,
+called through `core._integrity`, which loads the execution record and
+leaves its policy unjudged when that record cannot be read, since the run
+pauses for it first). In this order:
+
+| Code | Pause | When |
+|---|---|---|
+| `ADAPTIVE_RECORD_UNREADABLE` | `adaptive_unreadable` | `adaptive.load` refuses the record (Step 12) |
+| `ADAPTIVE_STATE_MISSING` | `adaptive_state_missing` | No record, while a `progress_window` event, a `development_started` naming a window start, or a `no_progress`/`regression` pause (`last_error` or `task_paused`) shows that tracking began; or the task is bound to an adaptive policy and its history cannot be read or is absent |
+| `ADAPTIVE_POLICY_MISMATCH` | `adaptive_inconsistent` | A record, while the execution record is missing or not bound to an adaptive policy (non-adaptive or schema 1): records PatchRondo saved never do that |
+| `ADAPTIVE_ITERATION_MISMATCH` | `adaptive_inconsistent` | A window of an iteration at or past the task's (a window is recorded in the write that starts the next iteration), or a start of another iteration than the task's current one |
+| `ADAPTIVE_WINDOW_DUPLICATED` | `adaptive_inconsistent` | The history records one iteration's `progress_window` more than once |
+| `ADAPTIVE_WINDOWS_MISSING` | `adaptive_inconsistent` | A window the history recorded, or of an ended iteration whose start the history names, is not in the record |
+| `ADAPTIVE_WINDOWS_CONTRADICTED` | `adaptive_inconsistent` | A window whose count, cause, verified progress, regression or classification differs from its event (only fields the event holds are compared), or that no event recorded |
+| `ADAPTIVE_START_INCONSISTENT` | `adaptive_inconsistent` | The history says the current iteration's start was `started` or `kept`, and the record has none; or the kept start names a history event the history does not hold |
+
+Events of another task are not this task's. A record that is present while
+the history cannot be read is not judged against it (the record, read
+strictly, stays the authority); a record that is missing while the history
+of a task bound to an adaptive policy cannot be read is never taken for one
+that never existed. The history is read only to refuse: never to count, to
+allow a call or to rebuild a window, and no event is added to the loop for
+it.
+
+**Window starts named in the history.** For a task bound to an adaptive
+policy, `development_started` carries `adaptive_window`: `started` (the
+start was taken and kept), `kept` (a Resume found it kept), `unavailable`
+(it could not be observed). `_start_window` now keeps the record even when
+the observation fails, without a start, so that a task that began tracking
+always has one; the window is then not counted (`baseline_unavailable`), as
+before. Tasks saved before this step, whose events name no start, are read
+as they were.
+
+**Fail closed.** `core._adaptive` raises `AdaptiveIntegrity` (an
+`AgentFailure`) with the problem's pause, and `core._failure` saves
+`last_error.integrity` (`Integrity.brief`: the code, the iterations
+concerned, fixed evidence codes), also in the `task_paused` event. It is
+asked at the top of every run, after the uncertain attempts and the
+execution record (Steps 04-09, 05.1) and before criteria, the budget
+admission, the environment check and any call; again where the window is
+started, the developer's calls kept and the window ended; and by a request
+for tests. A run that pauses there starts no CLI, makes no continuation
+(also one that was due), schedules no quota retry (recovery stops for a
+pause that is not `quota`), charges nothing, records no window, keeps the
+iteration, criteria and gate, and replaces no record. A Resume while the
+same problem holds (same pause, and the same code when one was saved)
+returns the saved state: no event, check or call. The check reads no
+configuration, so turning the project's section off lifts nothing; a task
+stays bound to its adaptive policy (`execution.governed`).
+
+**One answer for the engine, the API and the page.** `core.resume_outlook`
+asks `_adaptive_holds` for the three pauses (`waits`), and gains `refuses`:
+the integrity pause a run would make before any agent call whatever the
+task paused for, in `run_task`'s order (`execution_unreadable`,
+`execution_record_missing`, then the adaptive problem; an uncertain attempt
+is settled before them and may pause first), and `adaptive`, the problem as
+a pause keeps it. The execution report takes its `ADAPTIVE_*` issues from
+the same rule (`progress.integrity`, `blocker.integrity`), shows no count
+for them, offers no Resume a run would refuse ("A Resume would pause
+before any agent call: …"), and no longer marks them release-blocking. The
+Execution tab names each code, says that no agent was called and that the
+count is unknown, not zero, and keeps the code among the pause's technical
+details; the header's Resume stays a secondary button whose confirmation
+shows the problem first. The backend decides; the page interprets nothing.
+
+**Crash and Resume.** The record, its window's event, the next iteration and
+a pause are saved in one atomic write (`storage.atomic_text`): a write
+interrupted at a window's checkpoint leaves the review's checkpoint whole,
+and the window is counted once by the next run. A restart or a reconnecting
+dashboard changes nothing.
+
+**Reconciliation.** No automatic or manual reconstruction exists, and none
+is offered as a button. A future manual one would need the user's explicit
+decision under the task lock, a new record whose windows are proved by
+records outside `state.json` (the ledger's review records and their hash
+chain), never a lower count than any the history recorded, a history event
+naming what was decided, and every earlier record kept.
+
+- Not detectable from a task's own state, and not claimed: `state.json` put
+  back whole as an older copy of itself (its records agree with each
+  other), and a history cut back together with the record it describes. A
+  task saved before this step that loses its record within its first
+  adaptive iteration (no window yet, so no count to lose) is not detected
+  either: its next start is taken again.
+- Tests: `tests/test_adaptive_integrity.py` (24): legitimate absence (never
+  run, bound at a review step, legacy, not adaptive, schema 1, another
+  task's events), records valid at each point of tracking, every code built
+  by hand, the check reading the state only; with the emulated CLI, a lost
+  record and seven inconsistencies paused before any check or call with
+  every record unchanged and idempotent Resumes, the count kept when the
+  record is put back and the gate completing, the project's section turned
+  off, a record lost before its first window and a start lost from it, a
+  task saved before starts were named, starts never observed, every saved
+  checkpoint of a run judged sound, verified progress starting the count
+  again, an interrupted checkpoint write, a continuation and a quota retry
+  that were due, a request for tests; the report and the outlook agreeing
+  with the engine for each problem. Hand-built report states and the
+  `regression` fixture now save each window's event, as the engine does;
+  the `rolled_back` fixture and browser checks of the `execution` scenario.
+  22 new mutation protections (`adaptive:`) and two `report:` ones pointed
+  at the shared rule (602 in all).

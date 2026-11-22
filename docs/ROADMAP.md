@@ -63,17 +63,26 @@ Execution reporting implemented on November 21, 2026, as Step 13: a
 read-only report of each task's attempts, budgets, continuations, progress
 windows and blocker, in `report.md` and through the dashboard API, for the
 Execution Center page that Step 14 plans. A missing adaptive record is
-reported, not hidden; the run still starts its count again, a
-release-blocking item for the hardening of Step 15. See
+reported, not hidden; the run still started its count again, a
+release-blocking item for the hardening of Step 15 (removed by Step 15A).
+See
 [architecture section 20](ARCHITECTURE.md#execution-report-and-dashboard-api-step-13).
 
 Execution Center implemented on November 22, 2026, as Step 14: the task's
 Execution tab shows that report (attempts, budgets, progress, the pause and
 the actions the backend carries out), and Settings → Execution edits the
 project's section through the backend's validation. It changes no decision,
-budget or policy of a task. The missing-adaptive-record restart stays the
+budget or policy of a task. The missing-adaptive-record restart was the
 release-blocking item for Step 15. See
 [architecture section 20](ARCHITECTURE.md#execution-center-and-execution-settings-step-14).
+
+Adaptive state integrity implemented on November 22, 2026, as Step 15A, the
+first part of the release hardening: an adaptive record that is missing
+after tracking began, an older copy, or one that disagrees with the task's
+other saved records pauses the run before any agent call, and the API and
+the Execution tab say the same; nothing is rebuilt. Steps 15B-15D (the rest
+of the hardening, real-provider validation) are not started. See
+[architecture section 20](ARCHITECTURE.md#adaptive-state-integrity-step-15a).
 
 ## Separate proposal — 0.35 Evidence Engine
 

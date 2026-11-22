@@ -183,6 +183,15 @@ class FixtureTests(AppCase):
         self.assertEqual(found["regression"]["blocker"]["adaptive"]["course"], "PAUSE_REGRESSION")
         self.assertEqual((found["adaptive_missing"]["progress"]["streak"], found["adaptive_missing"]["integrity"]["status"]),
                          (None, "error"))
+        # Step 15A: the engine would pause before any agent call, so no Resume is offered; a pause it made is held.
+        actions = {name: {item["kind"]: item for item in view["actions"]} for name, view in found.items()}
+        self.assertEqual(actions["adaptive_missing"]["resume"]["why"],
+                         "A Resume would pause before any agent call: adaptive_state_missing")
+        rolled = found["rolled_back"]
+        self.assertEqual((rolled["blocker"]["kind"], rolled["blocker"]["integrity"]["code"], rolled["progress"]["streak"]),
+                         ("adaptive_inconsistent", "ADAPTIVE_WINDOWS_MISSING", None))
+        self.assertEqual(actions["rolled_back"]["resume"]["why"], "A Resume would return the saved state: adaptive_inconsistent")
+        self.assertEqual(found["regression"]["integrity"]["status"], "ok")  # each window has its event, as saved
         self.assertEqual((found["corrupt"]["mode"], found["corrupt"]["record"]["state"]), ("unavailable", "unreadable"))
         self.assertEqual(found["uncertain"]["attempts"]["items"][0]["lifecycle"], "uncertain")
         self.assertGreater(found["many"]["attempts"]["total"], execreport.RECENT)

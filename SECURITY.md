@@ -543,6 +543,15 @@ configuration; a refused section writes nothing. A task already bound to a
 policy keeps it, so a project setting cannot raise an active task's budget.
 Native session resume has no control while no provider is validated.
 
+Since Step 15A (November 22, 2026) a task cannot escape its adaptive policy
+through its saved state: an `adaptive` record that is missing after tracking
+began, an older copy, or one that disagrees with the history, the task's
+iteration or the policy it is bound to pauses the run before any check or
+agent call (`adaptive_state_missing`, `adaptive_inconsistent`), whatever the
+project's configuration says, and the dashboard offers no Resume the backend
+would refuse. The check is in the backend; the page only shows its codes. A
+`state.json` replaced whole by an older copy of itself is not detected.
+
 ## Local interface
 
 `patchrondo` starts an HTTP server for the browser interface. It is meant for

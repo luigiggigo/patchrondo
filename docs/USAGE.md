@@ -357,7 +357,8 @@ never starts an agent or changes the task.
   latest progress signal, and whether the next agent call fits the budgets.
   An integrity problem comes first, in red: for example, when the history
   shows iterations that were assessed and the record of their count is
-  missing, the count is *unknown, not zero*.
+  missing, the count is *unknown, not zero*. Since November 22, 2026 a run
+  refuses such a task too (below).
 - **The pause**, when there is one: what it means, what PatchRondo
   established, what remains unknown, and whether a Resume would start an
   agent call. The message saved with it and its codes are under *Technical
@@ -369,7 +370,9 @@ never starts an agent or changes the task.
   after you checked that nothing of it is left, to release it, which you run
   in a terminal. Changing a task's budget or policy is not available: budgets
   are frozen with the task. When the task's record has an integrity problem,
-  or a Resume would start no agent call, Resume is not the main button.
+  or a Resume would start no agent call, Resume is not the main button; when
+  PatchRondo would pause again before any agent call, the tab does not offer
+  it and says why.
 - **Budgets**: each line of the current step and of the task in its own unit
   (agent calls, Claude turns, time), with what was charged and what is left.
   A call whose usage the CLI did not report is charged the most it was
@@ -1154,6 +1157,19 @@ recorded (since November 8, 2026):
   pauses with `regression`, naming the records. Neither is a verdict on
   the code: Resume starts the next iteration and keeps the count. The
   history has a `progress_window` event for each iteration.
+- **The count is never started again from zero** (since November 22,
+  2026). The task's `adaptive` record holds it. If that record is removed,
+  put back as an older copy, or no longer matches what was saved beside it
+  (each iteration's `progress_window` event, the start its
+  `development_started` names, the task's iteration and execution policy),
+  the task pauses before any agent call with `adaptive_state_missing` or
+  `adaptive_inconsistent` (`adaptive_unreadable` when it cannot be read at
+  all), naming the problem's code under `last_error.integrity`. Nothing is
+  replaced, counted or charged, and a Resume does nothing until the record
+  matches again: put back the task's `state.json` as PatchRondo saved it,
+  or create a follow-up task. Turning the project's section off does not
+  lift it. PatchRondo cannot tell when the whole `state.json` was put back
+  as an older copy of itself.
 - `native_resume` is `"off"` (the default) or, since November 10, 2026,
   `"probe_then_use"`, which needs `checkpoint_resume: true`. With it, an
   automatic continuation goes on in the session of the call it follows

@@ -2165,11 +2165,12 @@ def scenario_execution(env: Env) -> None:
     task_id, path = tasks["adaptive_missing"]
     tab(project, task_id)
     env.expect("a missing adaptive record is an integrity error, never a count of zero",
-               "q('.ec-integrity').innerText.includes('count of iterations without progress is unknown') && q('.ec-integrity').innerText.includes('Release-blocking') "
+               "q('.ec-integrity').innerText.includes('count of iterations without progress is unknown') && !q('.ec-integrity').innerText.includes('Release-blocking') "
                "&& q('.ec-progress').innerText.includes('unknown, not zero') && !q('.ec-progress').innerText.includes('0 of 2')", 15)
-    env.check("Resume is offered with the integrity problem in front of it, not as the safe primary action",
-              page.js("Boolean(q('[data-action=resume]')) && !q('[data-action=resume]').classList.contains('primary') "
-                      "&& q('.ec-actions').innerText.includes('Integrity problem: read it first')"))
+    # Step 15A: the engine refuses that Resume before any agent call, so the tab offers none and says why.
+    env.check("Resume is not offered in the tab: the backend would pause before any agent call, and the tab says so",
+              page.js("!q('[data-action=resume]') && q('.ec-blocker').innerText.includes('would pause before any agent call') "
+                      "&& q('.ec-unavailable').textContent.includes('adaptive_state_missing')"))
     env.expect("the header's Resume is not drawn as the safe primary action either",
                "Boolean(byText('Resume', '.task-head button')) && !byText('Resume', '.task-head button').classList.contains('primary')", 10)
     page.js("(byText('Resume', '.task-head button').click(), true)")
@@ -2178,6 +2179,16 @@ def scenario_execution(env: Env) -> None:
     page.press("Escape")
     page.wait("!q('.dialog')", 5, "the confirmation to close")
     env.shot("execution-integrity")
+
+    task_id, path = tasks["rolled_back"]
+    tab(project, task_id)
+    env.expect("a pause on an older adaptive record names its code, keeps the count unknown and offers no Resume",
+               "q('.ec-blocker').innerText.includes(\"does not match the task's records\") "
+               "&& q('.ec-integrity').innerText.includes('ADAPTIVE_WINDOWS_MISSING') && q('.ec-blocker').textContent.includes('ADAPTIVE_WINDOWS_MISSING') "
+               "&& q('.ec-blocker').innerText.includes('unknown, not zero') && q('.ec-blocker').innerText.includes('No agent was called') "
+               "&& q('.ec-blocker').innerText.includes('would return the saved state') && !q('[data-action=resume]') "
+               "&& !q('.ec-progress').innerText.includes('1 of 2')", 15)
+    env.shot("execution-integrity-paused")
 
     task_id, path = tasks["corrupt"]
     tab(project, task_id)
