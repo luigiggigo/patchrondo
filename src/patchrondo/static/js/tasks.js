@@ -78,7 +78,7 @@ export const ERRORS = {
   process_tree_unconfirmed: { title: "An agent left processes running", help: "The CLI exited while processes it started were still running, and stopping them could not be confirmed. Its answer was not used. Check that none of them is left; the next Resume checks again and holds the task while one may still run." },
   resume_unconfirmed: { title: "A resumed session was not confirmed", help: "The call was started to go on in the session of the call before it, and its CLI did not report that same session in its own output. Its answer was not used: it may have been a new conversation. Nothing else was started. Resume to start a new call of the step, if its budgets admit one." },
   budget_exhausted: { title: "A budget allows no further agent call", help: "The budget of this step or of the task, frozen when it started, cannot take the next call; the message names the limit and its unit. Nothing was started, nothing raised the budget, and the calls and evidence so far are kept. This version cannot amend a budget: create a follow-up task to go on." },
-  execution_record_missing: { title: "The record of agent calls is missing", help: "This task made recorded agent calls, but its saved state no longer has their record, so it is not run as if it never had one: that would lift its budget. Nothing was started. Put back the task's state.json, or create a follow-up task." },
+  execution_record_missing: { title: "The record of agent calls is missing", help: "This task made recorded agent calls (its history or its runs show them), but its saved state no longer has their record, so it is not run as if it never had one, nor given a new one: either would lift its budget. Nothing was started. Put back the task's state.json, or create a follow-up task." },
   execution_policy_missing: { title: "The execution policy of this task is not known", help: "This task is governed by Adaptive Execution until it ends, and it was recorded before tasks kept their own policy. The project's execution section is now off, so its next step has no limits to run with. Nothing was started. Turn the section back on for this project, or create a follow-up task." },
   attempt_folder_exists: { title: "The folder of an agent call already exists", help: "No record of this task names that folder, so nothing was written into it and no agent was called. Check what made it and move it away, then resume: the next call gets a folder of its own." },
   attempt_limit_reached: { title: "No more agent calls can be recorded", help: "This task reached the most agent calls PatchRondo records for one step or one task. Create a follow-up task." },
@@ -537,6 +537,16 @@ export const RECONCILIATION = {
   never_started: "No process was ever started for it.", terminated_unrecorded: "It and everything it started were shown to have ended.",
   active: "A process of it may still be running.", uncertain: "Whether its processes ended could not be shown.",
   corrupt: "Its launch record cannot be read.",
+};
+// What showed that a missing execution record existed (`execution.LOST_EVIDENCE`, Step 15B.1).
+export const RECORD_EVIDENCE = {
+  attempt_events: "the history records agent calls made as recorded attempts",
+  execution_pauses: "the history records a pause only a recorded task makes",
+  progress_windows: "the history records progress windows of an adaptive policy",
+  history_unreadable: "the history cannot be read to show that the task was never recorded",
+  attempt_folders: "the task's runs hold attempt folders",
+  draft_launch_records: "the task's runs hold the launch record of a recorded request for tests",
+  runs_unreadable: "the task's runs could not be looked at",
 };
 // Why native resume was not used for a continuation (`sessions.Unavailable`).
 export const RESUME_REASONS = {

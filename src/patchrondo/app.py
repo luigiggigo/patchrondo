@@ -1754,7 +1754,8 @@ class App:
                   "causes": sorted({str(cause) for item in found for cause in item.causes})}
                  for name, found in sorted(provenance.overview(ledger)["reverify"].items())]
         return execreport.build(
-            state, **reads, record_missing=outlook["record_missing"], stale=stale, configured=configured,
+            state, **reads, record_missing=outlook["record_missing"], lost=outlook["lost"], stale=stale,
+            configured=configured,
             admission={"checked": state.get("phase") in ("develop", "review"), "refusal": outlook["refusal"]},
             resume={"waits": outlook["waits"], "refuses": outlook["refuses"]})
 

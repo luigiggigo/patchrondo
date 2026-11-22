@@ -1580,6 +1580,90 @@ def load(state) -> ExecutionRecord | None:
     return ExecutionRecord.from_dict(state[KEY])
 
 
+# --- a record that went missing (Step 15B.1) ------------------------------------------------------------------
+
+# Events only a recorded call writes, with the detail that names its attempt (`core._attempt`, `core._ended_event`,
+# `core._settle_attempts`, `core.release_attempt`, `core._next_call`). A task that was never recorded has none.
+RECORDED_EVENTS = MappingProxyType({"attempt_started": "attempt", "attempt_ended": "attempt",
+                                    "attempt_released": "attempt", "attempt_reconciled": "attempt",
+                                    "continuation_started": "attempt", "continuation_declined": "after"})
+# Pauses (`task_paused.reason`) the engine makes only from a readable record of the task: a budget refusal (also of
+# a step's first call, before any attempt), an attempt it holds, reconciles or cannot allocate, no policy for a
+# schema-1 record, and the halts of a bound adaptive policy. Never `execution_unreadable` (a value under the key is not
+# shown to be a record PatchRondo saved) nor `execution_record_missing` (a pause is not the evidence it was made from).
+RECORDED_PAUSES = frozenset({"budget_exhausted", "attempt_uncertain", "attempt_reconciled", "attempt_folder_exists",
+                             "attempt_limit_reached", "execution_policy_missing", "no_progress", "regression"})
+# What showed that a record existed, in this order: fixed codes, kept with the pause (`Lost.brief`). The last three are
+# found on disk by the caller (`core._record_missing`), the others in the state.
+LOST_EVIDENCE = ("attempt_events", "execution_pauses", "progress_windows", "history_unreadable",
+                 "attempt_folders", "draft_launch_records", "runs_unreadable")
+ON_DISK = frozenset(LOST_EVIDENCE[4:])
+RECORD_MISSING = "EXECUTION_RECORD_MISSING"  # the code of the problem, as the execution report names it
+LOST_ATTEMPTS = 100                          # attempt IDs a brief lists
+
+
+def _canonical(value) -> str | None:
+    """`value` when it is an attempt ID exactly as `attempt_id` writes it; None otherwise."""
+    try:
+        return value if attempt_id(attempt_number(value)) == value else None
+    except InvalidRecord:
+        return None
+
+
+@dataclass(frozen=True)
+class Lost:
+    """A task without an execution record whose own records show that it had one. Codes and attempt IDs only."""
+    evidence: tuple[str, ...]
+    attempts: tuple[str, ...] = ()  # the attempts its history names, by number
+
+    def brief(self) -> dict:
+        """What a pause and its event keep: the code, what showed it and the attempts named. Never a path or a PID."""
+        return {"code": RECORD_MISSING, "evidence": list(self.evidence), "attempts": list(self.attempts[:LOST_ATTEMPTS])}
+
+
+def record_lost(state, on_disk=()) -> Lost | None:
+    """Whether a task without an execution record shows that it had one (Step 15B.1). Pure; reads `state` only.
+
+    The one rule: the engine (`core._record_missing`, before any environment
+    check or call of a run or a request for tests), the Resume outlook and the
+    execution report ask it. `on_disk` holds the codes of what the caller found
+    in the task's runs (`ON_DISK`): attempt folders, launch records of
+    requests for tests, or runs that could not be looked at.
+
+    None for a state with a value under the key (whether it can be read is
+    `load`'s to say) and for one whose records show nothing of a record: a
+    task never recorded, also one with ordinary steps, flat logs, requests for
+    tests and workflow events. Only the task's own events count (`task_id` is
+    its ID), and only those only a recorded task has: an attempt event naming
+    a valid attempt ID, a pause the engine makes from a record, a progress
+    window. A history that is not a list cannot show that the task was never
+    recorded, and is never taken for one that does. A missing folder never
+    outweighs what the history shows. Nothing is rebuilt from what is found:
+    it only refuses.
+    """
+    if not isinstance(state, dict) or KEY in state:
+        return None
+    task, history = state.get("id"), state.get("history")
+    readable = isinstance(history, list)
+    events = [entry for entry in history if isinstance(entry, dict) and type(task) is str
+              and entry.get("task_id") == task] if readable else []
+    named = set()
+    for entry in events:
+        detail = RECORDED_EVENTS.get(entry.get("event")) if type(entry.get("event")) is str else None
+        ident = _canonical(entry.get(detail)) if detail is not None else None
+        if ident is not None:
+            named.add(ident)
+    found = {"attempt_events": bool(named),
+             "execution_pauses": any(entry.get("event") == "task_paused" and type(entry.get("reason")) is str
+                                     and entry["reason"] in RECORDED_PAUSES for entry in events),
+             "progress_windows": any(entry.get("event") == "progress_window" and type(entry.get("iteration")) is int
+                                     for entry in events),
+             "history_unreadable": "history" in state and not readable,
+             **{code: code in set(on_disk) for code in ON_DISK}}
+    shown = tuple(code for code in LOST_EVIDENCE if found[code])
+    return Lost(shown, tuple(sorted(named, key=attempt_number))) if shown else None
+
+
 def _refuse_constant(value: str):
     raise InvalidRecord(f"JSON value {value} is not allowed")
 

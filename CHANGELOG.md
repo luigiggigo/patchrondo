@@ -1896,6 +1896,77 @@ Resume was offered and started agents.
   browser checks in the `execution` scenario. 22 new mutation protections
   (`adaptive:`), two `report:` ones pointed at the shared rule (602 in all).
 
+### Adaptive Execution: a lost execution record is never read as a task never recorded — November 22, 2026
+
+Phase 2.5, Release Hardening (the user's Step 15B.1). Before, the engine
+told that a task without an execution record had one only from attempt
+folders in its `runs` (`core._record_missing`), while the execution report
+also read the history's `attempt_started` events. A record lost together
+with its attempt folders (an older `state.json` and a cleaned `runs`) let a
+Resume run the task as if it had never been recorded: with the project's
+execution section on, its next step opened a new record with fresh task and
+step budgets, and with the section off or removed it ran as a legacy task
+without any. The history still named every recorded call, and the report
+already showed `EXECUTION_RECORD_MISSING` while the Resume started agents.
+
+- **One rule, read only** (`execution.record_lost`, `core._record_lost`):
+  a task without a value under `execution` had a record when its own
+  history (`task_id` is the task's ID) holds an event only a recorded call
+  writes, naming a valid attempt ID exactly as PatchRondo writes it
+  (`attempt_started`, `attempt_ended`, `attempt_released`,
+  `attempt_reconciled`, `continuation_started`, `continuation_declined`), a
+  pause the engine makes only from a readable record (`budget_exhausted`,
+  `attempt_uncertain`, `attempt_reconciled`, `attempt_folder_exists`,
+  `attempt_limit_reached`, `execution_policy_missing`, `no_progress`,
+  `regression`) or a `progress_window`; when its history is not a list; or
+  when its runs hold attempt folders, the launch record of a recorded
+  request for tests (`test-draft-KK/launch.json`), or cannot be looked at.
+  Ordinary steps, flat logs, unrecorded requests for tests, workflow events,
+  events of another task or without one, and invalid attempt IDs prove
+  nothing. A missing folder never outweighs the history. Nothing is rebuilt
+  from what is found: it only refuses.
+- **Fail closed, at the existing boundary.** `_require_record` runs where
+  it did, after the uncertain-attempt check and before the adaptive check,
+  any environment check, admission, call, continuation, test run or
+  iteration of a run (also a quota retry and a manual or automatic Resume)
+  and of a request for tests. It pauses with `execution_record_missing`,
+  now with `last_error.integrity` (`EXECUTION_RECORD_MISSING`, the codes of
+  what showed it and the attempt IDs the history names) in the pause and
+  its `task_paused` event; no record, policy or budget is opened, nothing
+  is deleted or rewritten, and a Resume while it holds returns the saved
+  state. Continuations, crash reconciliation and admission need a loaded
+  record and are reached only after the check.
+- **The same answer everywhere.** `core.resume_outlook` asks the same rule
+  (`record_missing`, `refuses`, and the new `lost`); the execution report
+  asks it on the state even without the outlook, adds `record.evidence`
+  (a field added within schema version 1), reads the pause's diagnosis in
+  `blocker.integrity`, keeps the budgets `unavailable` (unknown, not zero)
+  and offers no Resume; its progress is `unavailable` (whether the task
+  had an adaptive policy is not known: never "no adaptive policy"), also
+  for a record that cannot be read. The Execution tab says what showed the
+  missing record, which calls the history names, that nothing was started
+  and that the budget is unknown.
+- A complete rollback that removes the execution record, every recorded
+  event of the history and every attempt folder and launch record leaves
+  nothing to tell the task from one never recorded: not detected, and never
+  claimed (as Step 15A's whole-`state.json` rollback).
+- Tests: `tests/test_record_integrity.py` (21: the rule on hand-built
+  states, the original vulnerability reproduced with the emulated CLI and
+  the project's section unchanged, off, removed or wider, folders alone,
+  history alone, a reviewer attempt, a step changed since, earlier
+  iterations with the adaptive record kept, an automatic continuation, a
+  recorded request for tests by its launch record or its history, a quota
+  retry, a task never recorded with flat logs and a request for tests, a
+  task configured but never started, a corrupt record, an unreadable
+  history, the outlook and the report before and after the pause). The
+  reproduction failed on `5f78fe1` (the task completed with two more agent
+  calls, with a new record or none) and passes with this change.
+  `test_adaptive_integrity` now expects the history to report the missing
+  execution record first, and the adaptive check once those events are
+  gone too; a `record_missing` fixture and browser checks in the
+  `execution` scenario. 14 new mutation protections (`record:`), two
+  earlier ones pointed at the new code (616 in all).
+
 ### Documentation alignment — October 17, 2026
 
 - Group Phase 1 under 0.3.0 in development, preserving all dated entries,

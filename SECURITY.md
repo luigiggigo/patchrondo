@@ -552,6 +552,17 @@ project's configuration says, and the dashboard offers no Resume the backend
 would refuse. The check is in the backend; the page only shows its codes. A
 `state.json` replaced whole by an older copy of itself is not detected.
 
+Since Step 15B.1 (November 22, 2026) a task cannot escape its execution
+policy and budget by losing its execution record: while its own history
+names recorded agent calls (or pauses only a recorded task makes, or
+progress windows), or its runs hold attempt folders or launch records, a
+run, a Resume, a quota retry and a request for tests pause with
+`execution_record_missing` before any environment check or agent call,
+whatever the project's configuration says, and no new record or budget is
+opened. The rule only refuses; nothing is rebuilt from the history. A
+rollback that also removes every such event, folder and launch record is
+not detected.
+
 ## Local interface
 
 `patchrondo` starts an HTTP server for the browser interface. It is meant for

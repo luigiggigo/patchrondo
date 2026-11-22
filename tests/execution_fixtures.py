@@ -18,6 +18,7 @@ from patchrondo.execution import (AttemptOutcome, CallLimits, ContinuationMode, 
 AT = "2026-11-21T10:00:00+00:00"
 LATER = "2026-11-21T10:05:00+00:00"
 ADAPTIVE = {"enabled": True, "profile": "standard", "adaptive": True}
+STANDARD_POLICY = {"enabled": True, "profile": "standard"}
 NATIVE = {"enabled": True, "profile": "standard", "adaptive": True,
           "continuation": {"checkpoint_resume": True, "native_resume": "probe_then_use"}}
 TASK_LIMITS = {Unit.PROVIDER_CALLS: 60, Unit.SECONDS: 162000}
@@ -210,6 +211,25 @@ def rolled_back(task: str) -> dict:
     return fields(opened(task), adaptive_record=older, history=history, iteration=3, last_error=error)
 
 
+def record_missing(task: str) -> dict:
+    """Step 15B.1: the execution record and the attempt folders are gone; the history recorded a developer call. A
+    Resume paused before any agent call, with the engine's own message and diagnosis."""
+    history = History(task)
+    call(stepped(opened(task, STANDARD_POLICY), 1, "develop"), history, AttemptOutcome.TURN_LIMIT_REACHED, turns=41)
+    history.add("task_paused", 1, "develop", reason="max_turns")
+    state = {"id": task, "iteration": 1, "history": history.events}
+    try:
+        core._require_record(Path(task), state)  # no such folder: the history alone shows the record existed
+    except core.ExecutionUnbound as exc:
+        message, lost = str(exc), exc.lost
+    else:
+        raise AssertionError("the engine did not find the record missing")
+    history.add("run_started", 1, "develop", previous_status="paused")
+    history.add("task_paused", 1, "develop", reason="execution_record_missing", integrity=lost.brief())
+    return fields(None, history=history, last_error={"kind": "execution_record_missing", "message": message,
+                                                     "integrity": lost.brief(), "source": "engine"})
+
+
 def corrupt(task: str) -> dict:
     found = fields(None, last_error={"kind": "execution_unreadable", "source": "engine",
                                      "message": "The saved execution record cannot be read: the record lacks fields."})
@@ -245,8 +265,8 @@ def many(task: str, iterations: int = 12) -> dict:
 
 
 SCENARIOS = {"continuations": continuations, "budget": budget, "stagnation": stagnation, "regression": regression,
-             "adaptive_missing": adaptive_missing, "rolled_back": rolled_back, "corrupt": corrupt, "uncertain": uncertain,
-             "many": many}
+             "adaptive_missing": adaptive_missing, "rolled_back": rolled_back, "record_missing": record_missing,
+             "corrupt": corrupt, "uncertain": uncertain, "many": many}
 
 
 def apply(path: Path, scenario: str, read_json, save_json) -> dict:

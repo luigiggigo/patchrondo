@@ -416,12 +416,14 @@ class LegacyTests(unittest.TestCase):
                               "HARD_LIMITS"})
         # Since Step 13 the execution report reads the records to show them: loading, types, enums, patterns and the
         # read-only views of a step (`call_activity`, `continuation_bound`), nothing that makes, admits, sizes,
-        # changes or releases an attempt (`test_execution_report.StructureTests`).
+        # changes or releases an attempt (`test_execution_report.StructureTests`). Since Step 15B.1 also the engine's
+        # read-only rule that tells a missing record (`record_lost`, its codes), which only refuses.
         self.assertLessEqual({name for _, name in users["execreport.py"]},
                              {"ATTEMPT_ID", "AttemptOutcome", "AttemptRecord", "Availability", "BudgetLine", "COUNT_LIMIT",
                               "ContinuationMode", "EFFECTS_UNKNOWN", "ENGINE_KINDS", "ExecutionRecord", "ExecutionSettings",
                               "FAILURE_KIND", "InvalidRecord", "PROVIDERS", "TASK_ID", "Termination", "Unit", "Usage",
-                              "attempt_number", "call_activity", "continuation_bound", "load"})
+                              "attempt_number", "call_activity", "continuation_bound", "load", "record_lost",
+                              "LOST_EVIDENCE", "RECORD_MISSING"})
         # Since Step 12 the adaptive policy reads a task's bound policy and the activity of a step's calls: nothing
         # that makes, admits, changes or releases an attempt (`test_adaptive.StructureTests`).
         self.assertLessEqual({name for _, name in users["adaptive.py"]},
@@ -440,7 +442,7 @@ class LegacyTests(unittest.TestCase):
                           "_ended_event", "_settle_attempts", "_step_settings", "_termination", "_attempt",
                           "close", "running", "release_attempt", "_folder_of", "_refusal", "_budget_message", "__init__",
                           "draft_tests", "_attempt_of_draft", "_policy_of_project", "_make_draft", "_policy_missing",
-                          "_record_missing", "_next_call", "_continued", "_assessment", "_mark", "_launch_record",
+                          "_record_lost", "_next_call", "_continued", "_assessment", "_mark", "_launch_record",
                           "_held_of", "diagnose_attempt", "_due", "_resumed", "_tree_declined", "_native_requested",
                           "_captures", "_native", "_confirm_resumed", "_start_window", "_integrity"})
         self.assertIn(("validate_config", "settings_of"), users["core.py"])

@@ -973,6 +973,10 @@ def _step_settings(root: Path, home: Path, cfg: dict, state: dict, role: str) ->
 class ExecutionUnbound(AgentFailure):
     """A recorded task whose execution policy is not known: it never falls back to running without a record."""
 
+    def __init__(self, message: str, kind: str, *, provider: str | None = None, lost: execution.Lost | None = None):
+        super().__init__(message, kind, provider=provider)
+        self.lost = lost  # Step 15B.1: what showed that a missing record existed
+
 
 def _policy_of_project(cfg: dict, provider: str | None = None) -> dict:
     """The policy of a task recorded before policies were bound (schema 1): the project's, while it is enabled.
@@ -1009,30 +1013,62 @@ def _policy_missing(state: dict, cfg: dict) -> bool:
     return False
 
 
-def _record_missing(path: Path, state: dict) -> bool:
-    """Whether a task without an execution record shows that it had one: an attempt folder in its `runs`.
+def _on_disk(path: Path) -> tuple[str, ...]:
+    """What the task's runs show of recorded calls (`execution.ON_DISK`), as `runfiles` reads folders. Reads only.
 
-    Only folders a recorded call makes are looked for (`runfiles.attempts`);
-    a task that was never recorded has none. Such a task never runs as if it
-    had never been recorded: losing its record must not lift its budget.
+    Only what a recorded call makes is looked for: an attempt folder
+    (`runfiles.attempts`), and the launch record (`reconciliation.MARKER`)
+    that `_mark` writes only for a recorded call, here in the `test-draft-KK`
+    folder of a recorded request for tests. A task never recorded has neither.
+    """
+    runs = path / runfiles.RUNS
+    found = set()
+    try:
+        if not runs.is_dir():
+            return ()
+        for entry in runs.iterdir():
+            if not runfiles.ITERATION_FOLDER.fullmatch(entry.name):
+                continue
+            if runfiles.attempts(entry):
+                found.add("attempt_folders")
+            if runfiles.plain_folder(runs) and runfiles.plain_folder(entry) and any(
+                    runfiles.DRAFT_FOLDER.fullmatch(draft.name) and runfiles.plain_folder(draft)
+                    and runfiles.plain_file(draft / reconciliation.MARKER) for draft in entry.iterdir()):
+                found.add("draft_launch_records")
+    except OSError:
+        found.add("runs_unreadable")  # cannot be looked at: never taken for a task that was not recorded
+    return tuple(sorted(found))
+
+
+def _record_lost(path: Path, state: dict) -> execution.Lost | None:
+    """What shows that a task without an execution record had one (`execution.record_lost`); None when nothing does.
+
+    Step 15B.1: the history's attempt events and the engine's own pauses
+    count as much as the folders in `runs`, so that a task whose folders
+    went with its record is not taken for one never recorded. Reads only.
     """
     if execution.KEY in state:
-        return False
-    runs = path / runfiles.RUNS
-    try:
-        folders = [entry for entry in runs.iterdir() if runfiles.ITERATION_FOLDER.fullmatch(entry.name)] \
-            if runs.is_dir() else []
-        return any(runfiles.attempts(folder) for folder in folders)
-    except OSError:
-        return True  # cannot be looked at: never taken for a task that was not recorded
+        return None
+    return execution.record_lost(state, _on_disk(path))
+
+
+def _record_missing(path: Path, state: dict) -> bool:
+    """Whether a task without an execution record shows that it had one (`_record_lost`).
+
+    Such a task never runs as if it had never been recorded: losing its
+    record must not lift its budget, nor let a later step open a new one.
+    """
+    return _record_lost(path, state) is not None
 
 
 def _require_record(path: Path, state: dict) -> None:
-    if _record_missing(path, state):
-        raise ExecutionUnbound("This task's runs hold recorded agent calls, but its state has no execution record: "
-                               "it may have been removed or replaced by an older copy. The task is not run without it, "
-                               "which would lift its budget. Nothing was started. Put back the task's state.json, or "
-                               "create a follow-up task.", "execution_record_missing")
+    lost = _record_lost(path, state)
+    if lost is not None:
+        raise ExecutionUnbound("This task made recorded agent calls (its history or its runs show them), but its state "
+                               "has no execution record: it may have been removed or replaced by an older copy. The task "
+                               "is not run without it, and no new record is opened for it: either would lift the budget "
+                               "it used. Nothing was started. Put back the task's state.json, or create a follow-up "
+                               "task.", "execution_record_missing", lost=lost)
 
 
 def _termination(exc: BaseException | None, observation, outcome: execution.AttemptOutcome) -> execution.Termination:
@@ -2206,6 +2242,8 @@ def _failure(exc: BaseException, state: dict, at: datetime) -> dict:
         error["adaptive"] = exc.ruling.brief()  # why the policy paused, from which windows and records: codes and IDs
     if isinstance(exc, AdaptiveIntegrity):
         error["integrity"] = exc.integrity.brief()  # what keeps the adaptive record from being relied on: codes only
+    if isinstance(exc, ExecutionUnbound) and exc.lost is not None:
+        error["integrity"] = exc.lost.brief()  # Step 15B.1: what showed that the missing record existed: codes and IDs
     provider = getattr(exc, "provider", None)
     if kind == "quota":
         provider = provider or state["developer" if state["phase"] == "develop" else "reviewer"]
@@ -2399,7 +2437,9 @@ def resume_outlook(path: Path, state: dict, cfg: dict | None, live: bool) -> dic
     the configuration cannot be read). Nothing is written, locked, checked or
     started: no event, no environment check, no provider call. `live` is
     what a run started from this process would be (`not providers.simulated()`).
-    `record_missing` is `_record_missing`: attempt folders without a record.
+    `record_missing` is `_record_missing`: a task without a record whose
+    history or runs show that it had one, and `lost` what showed it
+    (`execution.Lost.brief`, Step 15B.1), None otherwise.
 
     `refuses` (Step 15A) is the kind of the integrity pause a run would make
     before any agent call, whatever the task paused for: the first of
@@ -2419,12 +2459,13 @@ def resume_outlook(path: Path, state: dict, cfg: dict | None, live: bool) -> dic
              "execution_policy_missing": lambda: cfg is not None and _policy_missing(state, cfg),
              "budget_exhausted": lambda: refusal is not None}
     waits = kind if kind in holds and holds[kind]() else None
-    missing = _record_missing(path, state)
+    lost = _record_lost(path, state)
+    missing = lost is not None
     found = _integrity(state)
     refuses = ("execution_unreadable" if _execution_unreadable(state) else "execution_record_missing" if missing
                else found.kind if found is not None else None)
     return {"refusal": refusal, "waits": waits, "record_missing": missing, "refuses": refuses,
-            "adaptive": None if found is None else found.brief()}
+            "adaptive": None if found is None else found.brief(), "lost": None if lost is None else lost.brief()}
 
 
 def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = False,

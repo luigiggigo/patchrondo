@@ -134,7 +134,7 @@ class ModeTests(unittest.TestCase):
     def test_an_adaptive_task_without_attempts_has_its_budget_and_no_count_yet(self):
         view = execreport.build(state_of(opened(), status="ready"))
         self.assertEqual((view["mode"], view["record"], view["attempts"]["total"]),
-                         ("adaptive_enabled", {"state": "present", "schema": 2, "problem": None}, 0))
+                         ("adaptive_enabled", {"state": "present", "schema": 2, "problem": None, "evidence": []}, 0))
         self.assertEqual([(item["unit"], item["limit"], item["charged"], item["remaining"], item["state"])
                           for item in view["budgets"]["task"]["lines"]],
                          [("provider_calls", 60, 0, 60, "available"), ("seconds", 162000, 0, 162000, "available")])

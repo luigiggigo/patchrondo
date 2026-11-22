@@ -89,7 +89,8 @@ task's agent calls, budgets, progress and pause, with the project's execution
 settings in Settings (Steps 13-14; see the [roadmap](docs/ROADMAP.md)). A task
 whose saved count of iterations without progress is missing or does not match
 its other records pauses before any agent call instead of counting from zero
-(Step 15A).
+(Step 15A), and so does a recorded task whose execution record is missing,
+instead of running without its budget (Step 15B.1).
 The separate 0.35 Evidence Engine proposal already has a verification runner,
 provenance and invalidation, the acceptance gate, and a **Verification Center** with **evidence bundles** in
 the source; it is not that next phase. The Verification tab of a task says

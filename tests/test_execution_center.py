@@ -191,6 +191,15 @@ class FixtureTests(AppCase):
         self.assertEqual((rolled["blocker"]["kind"], rolled["blocker"]["integrity"]["code"], rolled["progress"]["streak"]),
                          ("adaptive_inconsistent", "ADAPTIVE_WINDOWS_MISSING", None))
         self.assertEqual(actions["rolled_back"]["resume"]["why"], "A Resume would return the saved state: adaptive_inconsistent")
+        # Step 15B.1: the execution record lost with its folders; the history alone shows it, and nothing is legacy.
+        lost = found["record_missing"]
+        self.assertEqual((lost["mode"], lost["record"]["state"], lost["record"]["evidence"], lost["budgets"]["state"]),
+                         ("unavailable", "missing", ["attempt_events"], "unavailable"))
+        self.assertEqual([item["code"] for item in lost["integrity"]["issues"]], ["EXECUTION_RECORD_MISSING"])
+        self.assertEqual((lost["blocker"]["kind"], lost["blocker"]["integrity"]["attempts"]),
+                         ("execution_record_missing", ["CX-0001"]))
+        self.assertEqual(actions["record_missing"]["resume"]["why"],
+                         "A Resume would return the saved state: execution_record_missing")
         self.assertEqual(found["regression"]["integrity"]["status"], "ok")  # each window has its event, as saved
         self.assertEqual((found["corrupt"]["mode"], found["corrupt"]["record"]["state"]), ("unavailable", "unreadable"))
         self.assertEqual(found["uncertain"]["attempts"]["items"][0]["lifecycle"], "uncertain")
@@ -250,6 +259,9 @@ class WordingTests(unittest.TestCase):
         self.assertEqual(keys_of(self.tasks, "CALL_OUTCOMES"), execreport.OUTCOMES)
         self.assertLessEqual(set(keys_of(self.tasks, "TERMINATIONS")), execreport.TERMINATIONS)
         self.assertEqual(keys_of(self.tasks, "EXECUTION_PROFILES"), {str(profile) for profile in execution.ExecutionProfile})
+
+    def test_what_showed_a_missing_record_is_worded(self):
+        self.assertEqual(keys_of(self.tasks, "RECORD_EVIDENCE"), set(execution.LOST_EVIDENCE))
 
     def test_the_pauses_the_execution_tab_explains_are_the_report_s(self):
         listed = set(re.findall(r'"([a-z_]+)"', re.search(r"const EXECUTION_KINDS = new Set\(\[(.*?)\]\);", self.page, re.S).group(1)))

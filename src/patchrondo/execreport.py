@@ -35,7 +35,10 @@ holds fewer windows, has no count to show (`ADAPTIVE_STATE_MISSING`,
 `ADAPTIVE_WINDOWS_MISSING`), never a count of zero. Since Step 15A the rule
 is the engine's own (`adaptive.integrity`, every `ADAPTIVE_*` code), and a
 Resume the engine would refuse before any agent call is not offered
-(`resume.refuses`, from `core.resume_outlook`).
+(`resume.refuses`, from `core.resume_outlook`). Likewise, since Step 15B.1,
+a task without an execution record whose history or runs show recorded
+calls is `EXECUTION_RECORD_MISSING` by the engine's own rule
+(`execution.record_lost`), its budgets unknown, never legacy.
 
 Never in the view: a PID, a job handle, a process start time, a session ID or
 its `S-` reference, a fingerprint, an absolute path, the launch record, a
@@ -170,9 +173,13 @@ ISSUES = {
                                     "kept as it is. A run pauses with execution_unreadable."),
     "EXECUTION_RECORD_NEWER": ("error", False, "The saved execution record was written by a newer version; it is kept as "
                                "it is."),
-    "EXECUTION_RECORD_MISSING": ("error", False, "The task's runs or history show recorded agent calls, but its state has "
-                                 "no execution record: it may have been removed or replaced. A run pauses with "
-                                 "execution_record_missing; nothing is shown as if the task had never been recorded."),
+    "EXECUTION_RECORD_MISSING": ("error", False, "The task's history or runs show recorded agent calls (or its history "
+                                 "cannot be read to show it made none), but its state has no execution record: it may "
+                                 "have been removed or replaced by an older copy. The budget it used and the policy it "
+                                 "was bound to are unknown, not zero and not open again. A run pauses with "
+                                 "execution_record_missing before any agent call and opens no new record; nothing is "
+                                 "shown as if the task had never been recorded. Put back the task's state.json, or "
+                                 "create a follow-up task."),
     # Step 15A: the engine's own rule (`adaptive.integrity`); a run pauses with the problem's kind before any call.
     **{str(problem): ("error", False, f"{words} A run pauses with {adaptive.PAUSE_OF[problem]} before any agent call"
                                       + ("." if problem is adaptive.Problem.RECORD_UNREADABLE
@@ -649,7 +656,9 @@ def _last_ruling(state: dict, events: list[dict]) -> dict | None:
 
 
 def _progress(state: dict, record: execution.ExecutionRecord | None, events: list[dict], issues: list[str],
-              stale: list[dict] | None, policy_known: bool = True) -> dict:
+              stale: list[dict] | None, policy_known: bool = True, record_unknown: bool = False) -> dict:
+    """`record_unknown`: the execution record is missing or cannot be read, so whether the task was bound to an
+    adaptive policy is not known (Step 15B.1): never shown as a task without one."""
     threshold = adaptive.threshold_of(record) if record is not None else None
     told = sorted({entry["iteration"] for entry in events if entry.get("event") == "progress_window"
                    and type(entry.get("iteration")) is int})
@@ -660,7 +669,7 @@ def _progress(state: dict, record: execution.ExecutionRecord | None, events: lis
     if found is not None:
         issues.append(str(found.problem))
     trusted = kept is not None and found is None
-    if found is not None:
+    if found is not None or (record_unknown and kept is None):
         state_ = "unavailable"
     elif threshold is None and kept is None:
         state_ = "not_applicable"
@@ -733,13 +742,21 @@ def _blocker(state: dict, record: execution.ExecutionRecord | None) -> dict | No
         found["adaptive"] = _ruling(error["adaptive"], "last_error", None)
     integrity = error.get("integrity")
     if isinstance(integrity, dict):
-        # Step 15A: the adaptive record's problem as the pause saved it (`adaptive.Integrity.brief`), checked.
+        # Step 15A: the adaptive record's problem as the pause saved it (`adaptive.Integrity.brief`), checked; Step
+        # 15B.1: or what showed that the missing execution record existed (`execution.Lost.brief`).
+        lost = integrity.get("code") == execution.RECORD_MISSING
+        known = frozenset(execution.LOST_EVIDENCE) if lost else adaptive.EVIDENCE
         found["integrity"] = {
-            "code": _code(integrity.get("code"), frozenset(str(problem) for problem in adaptive.Problem)),
+            "code": _code(integrity.get("code"), frozenset(str(problem) for problem in adaptive.Problem)
+                          | {execution.RECORD_MISSING}),
             "iterations": [value for value in integrity.get("iterations") or [] if _count(value)][:LIST]
             if isinstance(integrity.get("iterations"), list) else [],
-            "evidence": [value for value in integrity.get("evidence") or [] if _code(value, adaptive.EVIDENCE)][:LIST]
+            "evidence": [value for value in integrity.get("evidence") or [] if _code(value, known)][:LIST]
             if isinstance(integrity.get("evidence"), list) else []}
+        if lost:
+            found["integrity"]["attempts"] = [value for value in integrity.get("attempts") or []
+                                              if _attempt_id(value)][:LIST] \
+                if isinstance(integrity.get("attempts"), list) else []
     if type(error.get("retry_at")) is str:
         found["retry_at"] = _instant(error["retry_at"])
     return found
@@ -808,7 +825,7 @@ def _record(state: dict) -> tuple[execution.ExecutionRecord | None, str, str | N
 
 def build(state: dict, *, logs: Iterable[Mapping] = (), runtime: Mapping | None = None,
           admission: Mapping | None = None, resume: Mapping | None = None, record_missing: bool | None = None,
-          stale: list[dict] | None = None, configured: Mapping | None = None) -> dict:
+          stale: list[dict] | None = None, configured: Mapping | None = None, lost: Mapping | None = None) -> dict:
     """The execution view of one task, from its saved state and what the caller read. Pure and deterministic.
 
     `logs` are the entries the Logs tab lists (ID, label, size). `runtime`
@@ -817,10 +834,13 @@ def build(state: dict, *, logs: Iterable[Mapping] = (), runtime: Mapping | None 
     from `core._refusal`; `resume` is `{"waits": code}` when a Resume would
     return the saved state (the predicates of `core.run_task`), and
     `"refuses": code` when it would pause before any agent call (Step 15A);
-    `record_missing` is `core._record_missing`; `stale` the checks whose
-    evidence no longer counts (`provenance.overview`); `configured` the
-    project's `execution` section as it is now. Each may be left out: the
-    view then says it was not checked.
+    `record_missing` is `core._record_missing` and `lost` what showed it
+    (`execution.Lost.brief`); `stale` the checks whose evidence no longer
+    counts (`provenance.overview`); `configured` the project's `execution`
+    section as it is now. Each may be left out: the view then says it was
+    not checked. Without `record_missing`, the state's part of the engine's
+    rule (`execution.record_lost`, Step 15B.1) still says a missing record:
+    the runs are what was not checked.
     """
     if not isinstance(state, dict):
         raise ValueError("a task state is a JSON object")
@@ -834,9 +854,14 @@ def build(state: dict, *, logs: Iterable[Mapping] = (), runtime: Mapping | None 
         issues.append("EXECUTION_RECORD_UNREADABLE")
     elif saved == "newer":
         issues.append("EXECUTION_RECORD_NEWER")
-    elif saved == "absent" and (record_missing or any(entry.get("event") == "attempt_started" for entry in events)):
+    shown = execution.record_lost(state) if saved == "absent" else None  # the engine's rule, on the state alone
+    evidence: list[str] = []
+    if saved == "absent" and (record_missing or shown is not None):
         saved = "missing"
         issues.append("EXECUTION_RECORD_MISSING")
+        given = lost.get("evidence") if isinstance(lost, Mapping) and isinstance(lost.get("evidence"), list) else []
+        evidence = [code for code in execution.LOST_EVIDENCE
+                    if code in given or (shown is not None and code in shown.evidence)]
     live = bool(runtime and runtime.get("active"))
     attempts, incomplete = _attempts(state, record, events, listed, live)
     if incomplete:
@@ -845,7 +870,8 @@ def build(state: dict, *, logs: Iterable[Mapping] = (), runtime: Mapping | None 
         mode = "adaptive_enabled" if adaptive.threshold_of(record) is not None else "adaptive_disabled"
     else:
         mode = "legacy" if saved == "absent" else "unavailable"
-    progress_view = _progress(state, record, events, issues, stale, policy_known=saved not in ("unreadable", "newer"))
+    progress_view = _progress(state, record, events, issues, stale, policy_known=saved not in ("unreadable", "newer"),
+                              record_unknown=saved in ("missing", "unreadable", "newer"))
     blocker = _blocker(state, record)
     gate = state.get("gate") if isinstance(state.get("gate"), dict) else None
     window = progress_view["latest_window"] or {}
@@ -856,7 +882,7 @@ def build(state: dict, *, logs: Iterable[Mapping] = (), runtime: Mapping | None 
                  "phase": _text(state.get("phase"), 40), "iteration": _count(state.get("iteration")),
                  "updated_at": _instant(state.get("updated_at"))},
         "mode": mode,
-        "record": {"state": saved, "schema": schema, "problem": problem},
+        "record": {"state": saved, "schema": schema, "problem": problem, "evidence": evidence},
         "configured": None if configured is None else dict(configured),
         "policy": _policy(record),
         "current": _current(state, record),

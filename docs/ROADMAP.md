@@ -80,9 +80,16 @@ Adaptive state integrity implemented on November 22, 2026, as Step 15A, the
 first part of the release hardening: an adaptive record that is missing
 after tracking began, an older copy, or one that disagrees with the task's
 other saved records pauses the run before any agent call, and the API and
-the Execution tab say the same; nothing is rebuilt. Steps 15B-15D (the rest
-of the hardening, real-provider validation) are not started. See
+the Execution tab say the same; nothing is rebuilt. See
 [architecture section 20](ARCHITECTURE.md#adaptive-state-integrity-step-15a).
+
+Execution record integrity implemented on November 22, 2026, as Step
+15B.1: a task whose execution record is missing while its history or runs
+show recorded agent calls pauses before any agent call, and is never run
+as a task never recorded nor given a new record with fresh budgets; the
+API and the Execution tab say the same. The rest of Step 15B, Steps 15C-15D
+and the real-provider validation are not started. See
+[architecture section 20](ARCHITECTURE.md#execution-record-integrity-step-15b1).
 
 ## Separate proposal — 0.35 Evidence Engine
 

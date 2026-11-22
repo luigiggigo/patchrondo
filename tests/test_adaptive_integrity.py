@@ -377,13 +377,21 @@ class EngineTests(Stagnated, test_adaptive.WorkflowCase):
         self.assertEqual((again["last_error"]["kind"], again["last_error"]["integrity"]["code"]),
                          ("adaptive_inconsistent", "ADAPTIVE_WINDOWS_CONTRADICTED"))
         self.assertEqual([entry["event"] for entry in again["history"][len(state["history"]):]], ["run_started", "task_paused"])
-        # The execution record removed too: while the task's runs show recorded calls, that record is missed first
-        # (Step 05.1); without them, the adaptive record itself shows that the task was bound to an adaptive policy.
+        # The execution record removed too: while the task's runs or history show recorded calls, that record is missed
+        # first (Step 05.1; since Step 15B.1 the history counts without the runs); without any of them, the adaptive
+        # record itself shows that the task was bound to an adaptive policy.
         save_json(path / "state.json", saved)
         state = self.write(path, lambda state: state.pop(execution.KEY))
         self.assertEqual(self.go(task_id)["last_error"]["kind"], "execution_record_missing")
         shutil.rmtree(path / runfiles.RUNS)
         save_json(path / "state.json", state)
+        self.assertEqual(self.outlook(path)["refuses"], "execution_record_missing")
+        missed = self.go(task_id)
+        self.assertEqual((missed["last_error"]["kind"], missed["last_error"]["integrity"]["evidence"]),
+                         ("execution_record_missing", ["attempt_events", "execution_pauses", "progress_windows"]))
+        self.assertEqual(len(self.cli.calls), 4)
+        state = self.write(path, lambda state: state.update(history=[
+            entry for entry in state["history"] if execution.record_lost({"id": state["id"], "history": [entry]}) is None]))
         self.assertEqual(self.outlook(path)["refuses"], "adaptive_inconsistent")
         refused = self.assert_refused(task_id, path, state, "adaptive_inconsistent", "ADAPTIVE_POLICY_MISMATCH")
         self.assertNotIn(execution.KEY, refused)  # no record was opened from the project's configuration

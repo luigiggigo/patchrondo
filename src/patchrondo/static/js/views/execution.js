@@ -13,7 +13,7 @@ import { href } from "../router.js";
 import { rondoFace } from "../rondo.js";
 import { state } from "../store.js";
 import { BUDGET_SCOPES, BUDGET_STATES, BUDGET_UNITS, CALL_OUTCOMES, COURSES, ERRORS, EXECUTION_MODES, EXECUTION_PROFILES, LIFECYCLE,
-  NOT_CONTINUED, PAUSE_REASONS, PROCESS_STATES, RECONCILIATION, RESUME_REASONS, SIGNALS, TERMINATIONS, WINDOW_CAUSES,
+  NOT_CONTINUED, PAUSE_REASONS, PROCESS_STATES, RECONCILIATION, RECORD_EVIDENCE, RESUME_REASONS, SIGNALS, TERMINATIONS, WINDOW_CAUSES,
   agentName } from "../tasks.js";
 import { agentChip, badge, busy, button, callout, copyButton, loadingBlock, toast, toastError } from "../ui.js";
 
@@ -291,6 +291,8 @@ function integrityBlock(view) {
         EXECUTION_RECORD_NEWER: "The execution record was written by a newer version", EXECUTION_RECORD_MISSING: "The execution record is missing",
         HISTORY_UNREADABLE: "The history cannot be read", ATTEMPT_END_NOT_IN_HISTORY: "Some earlier calls have no end on record" }[issue.code] || humanize(issue.code),
       body: [h("div", {}, issue.message),
+        issue.code === "EXECUTION_RECORD_MISSING" && view.record?.evidence?.length
+          ? h("div", { class: "muted" }, `Shown by: ${view.record.evidence.map((code) => RECORD_EVIDENCE[code] || humanize(code)).join("; ")}.`) : null,
         h("div", { class: "row wrap" }, h("span", { class: "chip mono" }, issue.code),
           issue.release_blocking ? badge("Release-blocking", "danger", { outline: true, tip: "A known limitation that must be fixed before Phase 2.5 is complete" }) : null),
         view.record?.problem && issue.code.startsWith("EXECUTION_RECORD") ? h("div", { class: "mono muted break" }, view.record.problem) : null] })));
@@ -323,6 +325,14 @@ function established(view) {
     facts.push("No agent was called, nothing was counted and nothing replaced the saved records.");
     if (blocker.integrity?.iterations?.length) facts.push(`Iterations concerned: ${blocker.integrity.iterations.join(", ")}.`);
     unknown.push("The count of iterations without verified progress: unknown, not zero.");
+  }
+  if (blocker.kind === "execution_record_missing") {
+    // Step 15B.1: what the engine found, as the pause saved it; the backend decided, the page only words it.
+    const shown = (blocker.integrity?.evidence || view.record?.evidence || []).map((code) => RECORD_EVIDENCE[code]).filter(Boolean);
+    if (shown.length) facts.push(`Shown by: ${shown.join("; ")}.`);
+    if (blocker.integrity?.attempts?.length) facts.push(`Calls on record in the history: ${blocker.integrity.attempts.join(", ")}.`);
+    facts.push("No agent was called, no new execution record or budget was opened, and the task is not run as one that was never recorded.");
+    unknown.push("The budget the task used and the policy it was bound to: unknown, not zero and not available again.");
   }
   return { facts, unknown };
 }

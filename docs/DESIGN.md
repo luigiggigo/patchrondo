@@ -168,7 +168,10 @@ reuses the Verification Center's overview card, figures and action rows.
   where the report says so (none since Step 15A: a run refuses them). A
   pause of an adaptive record that cannot be relied on says that no agent
   was called and that the count is unknown, not zero, and offers no Resume
-  the backend would refuse.
+  the backend would refuse. A missing execution record (Step 15B.1) says
+  what showed that it existed, which calls the history names, that nothing
+  was started and that the budget is unknown; it is never shown as *Not
+  recorded*.
 - A task never recorded says so in one card and keeps its Overview as it
   was; a task of a project that enables Adaptive Execution is *Not
   recorded* until its first step, never shown as adaptive.

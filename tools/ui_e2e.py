@@ -2190,6 +2190,27 @@ def scenario_execution(env: Env) -> None:
                "&& !q('.ec-progress').innerText.includes('1 of 2')", 15)
     env.shot("execution-integrity-paused")
 
+    # Step 15B.1: the execution record lost with its attempt folders; the history alone showed it to the engine.
+    task_id, path = tasks["record_missing"]
+    tab(project, task_id)
+    env.expect("a lost execution record is an integrity error, never a task that was never recorded",
+               "q('.ec-integrity').innerText.includes('The execution record is missing') "
+               "&& q('.ec-integrity').innerText.includes('the history records agent calls made as recorded attempts') "
+               "&& q('.ec-overview .badge').innerText.includes('Record unavailable') && !q('.ec-overview').innerText.includes('Not recorded') "
+               "&& q('.ec-budgets').innerText.includes('The budgets cannot be shown') && q('.ec-budgets').innerText.includes('unknown, not zero') "
+               "&& q('.ec-overview').innerText.includes('The count cannot be shown') && !q('.ec-overview').innerText.includes('No adaptive policy')", 15)
+    env.check("the pause says what showed it, which calls, that nothing started and that the budget is unknown",
+              page.js("q('.ec-blocker').innerText.includes('The record of agent calls is missing') "
+                      "&& q('.ec-blocker').innerText.includes('Calls on record in the history: CX-0001') "
+                      "&& q('.ec-blocker').innerText.includes('no new execution record or budget was opened') "
+                      "&& q('.ec-blocker').innerText.includes('unknown, not zero') "
+                      "&& q('.ec-blocker').textContent.includes('EXECUTION_RECORD_MISSING') "
+                      "&& q('.ec-blocker').innerText.includes('would return the saved state') && !q('[data-action=resume]')"),
+              page.js("q('.ec-blocker').innerText.slice(0, 900)"))
+    env.expect("the header's Resume is not drawn as the safe primary action",
+               "Boolean(byText('Resume', '.task-head button')) && !byText('Resume', '.task-head button').classList.contains('primary')", 10)
+    env.shot("execution-record-missing")
+
     task_id, path = tasks["corrupt"]
     tab(project, task_id)
     env.expect("a corrupt execution record is unavailable, with its reason, and no budget is invented",

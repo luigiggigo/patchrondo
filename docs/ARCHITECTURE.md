@@ -3963,7 +3963,7 @@ are added, never renamed or given another meaning, within a version):
 |---|---|
 | `task` | ID, title, status, phase, iteration, last save |
 | `mode` | `legacy` (no record), `adaptive_disabled`, `adaptive_enabled` (the bound policy says `adaptive`), `unavailable` (the record cannot be used, or is missing while the runs or history show recorded calls) |
-| `record` | `state` (`present`, `absent`, `unreadable`, `newer`, `missing`), its schema, the reason it cannot be read |
+| `record` | `state` (`present`, `absent`, `unreadable`, `newer`, `missing`), its schema, the reason it cannot be read; since Step 15B.1 `evidence`, the codes of what shows that a missing record existed (`[]` otherwise) |
 | `configured` | The project's `execution` section as it is now: it governs tasks recorded later, never a bound one |
 | `policy` | The bound policy: profile, adaptive, checkpoint and native resume, threshold, the profile's limits, the limits written explicitly; `{"bound": false}` for a schema-1 record |
 | `current` | Iteration, phase, role, provider, the model and effort the step was frozen with, and the record's current step (status, frozen call limits with their source, attempts, continuations, their bound, the uncertain attempt) |
@@ -3973,7 +3973,7 @@ are added, never renamed or given another meaning, within a version):
 | `budgets` | Each line of the task's and the step's budgets (limit, charged, unknown charges, remaining, `state`: `available`, `insufficient`, `exhausted`, `unknown_charge`, `unlimited`), the saved refusal of a `budget_exhausted` pause with the engine's message, whether the next call would be admitted, and usage observed apart from charges |
 | `continuation` | Whether the bound policy opts in, and the continuation decisions of the history (started or declined, with fixed codes and words) |
 | `progress` | `state` (`not_applicable`, `no_window_recorded`, `tracked`, `unavailable`), threshold, count and its basis, the latest window's classification, every window, the window under way, the last verified progress, the last adaptive decision with its recommendation, the checks whose evidence no longer counts; since Step 15A `integrity`, the adaptive record's problem (code, iterations, evidence) |
-| `blocker` | The pause: kind, source, provider, message, the attempt that may still run, refusal, reconciliation codes, ruling; since Step 15A the saved `integrity` of an adaptive record's pause |
+| `blocker` | The pause: kind, source, provider, message, the attempt that may still run, refusal, reconciliation codes, ruling; since Step 15A the saved `integrity` of an adaptive record's pause, and since Step 15B.1 of a missing execution record (with `attempts`) |
 | `verification` | The saved gate's ID, decision and next action; the ledger records of the latest window; stale evidence |
 | `actions` | `resume`, `stop`, `diagnose_attempt`, `release_attempt` (CLI only), `open_verification`, `view_logs`, and `amend_budget`, `change_execution_policy` shown as unavailable: each with `available`, `via` and why not; since Step 15A `resume` is unavailable when a run would pause before any agent call (`resume.refuses`) |
 | `integrity` | `ok`, `warning` or `error` with coded issues, each saying whether it blocks a release |
@@ -4307,3 +4307,104 @@ naming what was decided, and every earlier record kept.
   the `rolled_back` fixture and browser checks of the `execution` scenario.
   22 new mutation protections (`adaptive:`) and two `report:` ones pointed
   at the shared rule (602 in all).
+
+### Execution record integrity (Step 15B.1)
+
+November 22, 2026, the second part of the release hardening. A task that
+first started a step while execution was enabled is recorded until it ends
+(Step 05.1): its policy and its task budget are in `state["execution"]`,
+and a later step that found no record would open a new one with fresh
+budgets (section on) or run without any (section off or removed). Step 05.1
+refused a task without a record whose `runs` held attempt folders; it did
+not look at the history, where every recorded call leaves its events. A
+record lost together with its folders therefore made a recorded task a
+legacy one, while the execution report, which read `attempt_started`
+events, already said `EXECUTION_RECORD_MISSING`.
+
+**The rule** (`execution.record_lost(state, on_disk)`, pure; through
+`core._record_lost(path, state)`, which adds what `core._on_disk` finds in
+the task's runs). None for a state with a value under `execution` (whether
+it can be read is `execution.load`'s to say: `execution_unreadable`).
+Otherwise a `Lost` with the codes of what shows that the task had a record,
+in this order, and the attempt IDs its history names:
+
+| Code | Shown by |
+|---|---|
+| `attempt_events` | An event of the task (`task_id` equal to its ID) only a recorded call writes, naming an attempt ID exactly as `execution.attempt_id` writes it: `attempt_started`, `attempt_ended`, `attempt_released`, `attempt_reconciled`, `continuation_started` (`attempt`), `continuation_declined` (`after`) |
+| `execution_pauses` | A `task_paused` event whose reason the engine gives only from a readable record: `budget_exhausted` (also a step's first call, before any attempt), `attempt_uncertain`, `attempt_reconciled`, `attempt_folder_exists`, `attempt_limit_reached`, `execution_policy_missing`, `no_progress`, `regression` |
+| `progress_windows` | A `progress_window` event with an iteration (only a policy bound in a record has windows) |
+| `history_unreadable` | A history that is not a list: it cannot show that the task was never recorded |
+| `attempt_folders` | An attempt folder in the runs (`runfiles.attempts`), as Step 05.1 |
+| `draft_launch_records` | `runs/iteration-NNN/test-draft-KK/launch.json`: `core._mark` writes launch records for recorded calls only |
+| `runs_unreadable` | Runs that could not be looked at (an `OSError`), as Step 05.1 |
+
+Not evidence: ordinary step, test, review, request-for-tests and recovery
+events; pauses any task makes; `execution_unreadable` (a value under the
+key is not shown to be a record PatchRondo saved) and
+`execution_record_missing` (a pause is not the evidence it was made from:
+an earlier transient error reading the runs would otherwise hold forever);
+events of another task, without a task, or of 0.1; a missing history key;
+attempt IDs that are malformed, out of range or not canonical. The history
+has no hash chain; its events are trusted as the state that holds them is,
+and the rule only refuses, so a forged event can block a task, never open
+a budget.
+
+**Where it runs.** `core._require_record` is unchanged in place: in
+`run_task` right after `_settle_attempts` (an uncertain attempt needs a
+record, so none exists without one) and before `_adaptive`, criteria, the
+budget admission, the environment check and any call; in `draft_tests` at
+the same point. A manual Resume, the dashboard's Run/Resume (a `patchrondo
+run` process), an automatic retry of `recovery.supervise` (after
+`recovery.admit`, which plans no budget check without a record) and the
+CLI reach it the same way. Continuations (`_continued`, `_next_call`,
+`_due`), crash reconciliation and admission load the record and are only
+reached after it. The pause is `execution_record_missing` (unchanged kind),
+raised as `ExecutionUnbound` with the `Lost`; `core._failure` saves
+`last_error.integrity` (`Lost.brief`: `code` `EXECUTION_RECORD_MISSING`,
+`evidence`, up to 100 `attempts`), also in the `task_paused` event. No
+record, policy or budget is opened; no attempt ID or folder is allocated;
+nothing is deleted, moved or rewritten; the iteration, phase, criteria and
+gate stay as saved. A Resume while the rule still holds returns the saved
+state (no event, check or call).
+
+**One answer for the engine, the API and the page.** `core.resume_outlook`
+computes the rule once: `record_missing`, `refuses`
+(`execution_record_missing` before the adaptive problem, in `run_task`'s
+order), `waits` for that pause, and `lost` (the brief). The execution
+report asks `execution.record_lost` on the state even when no outlook is
+given (the runs are then what was not checked), sets `record.state`
+`missing` and `record.evidence` (a field added within version 1, `[]`
+otherwise), keeps the mode `unavailable` and the budgets `unavailable`
+with the reason (unknown, not zero, never available in full), keeps
+`progress.state` `unavailable` (whether the task had an adaptive policy is
+not known; also for a record that cannot be read), reads the
+saved diagnosis into `blocker.integrity` (with `attempts`), and offers no
+Resume. The Execution tab words each evidence code (`RECORD_EVIDENCE` in
+`static/js/tasks.js`), names the calls on record, says that nothing was
+started and that the budget is unknown; the header's Resume stays a
+secondary button whose confirmation shows the problem first.
+
+**Not detected, and not claimed.** A rollback that removes the execution
+record together with every recorded event of the history and every attempt
+folder and launch record leaves nothing independent of the state to tell
+the task from one never recorded (Step 15A's whole-`state.json` rollback is
+the same limit). No reconstruction exists: a future manual one needs the
+user's decision under the lock, charges and policy proved outside
+`state.json`, never fewer charges than recorded, and its own event.
+
+- Tests: `tests/test_record_integrity.py` (21): the rule on hand-built
+  states (legacy events, a value under the key, every recorded event and
+  pause, other tasks, invalid IDs, an unreadable history, disk codes, read
+  only, bounded); with the emulated CLI, the original vulnerability (the
+  record and the attempt folder removed after a recorded developer call,
+  the project's section unchanged, off, removed or wider: paused, no call,
+  no environment check, no record, idempotent), folders alone, a reviewer
+  attempt, a step changed since, earlier iterations with the adaptive
+  record kept, an automatic continuation, a recorded request for tests
+  found by its launch record or its history, a quota retry, a task never
+  recorded with flat logs and a request for tests, a configured task never
+  started and a valid record unchanged, a corrupt record, an unreadable
+  history; the outlook and the report before and after the pause. The
+  `record_missing` fixture and browser checks of the `execution` scenario.
+  14 new mutation protections (`record:`), two earlier ones pointed at the
+  new code (616 in all).
