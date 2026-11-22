@@ -55,7 +55,7 @@ from patchrondo.storage import read_json, save_json  # noqa: E402
 from patchrondo.ui import DashboardServer  # noqa: E402
 
 SCENARIOS = ("wizard", "run", "live", "restart", "reconnect", "recovery", "projects", "legacy", "quality", "start", "agents", "criteria",
-             "verification")
+             "verification", "execution")
 TEST_CODE = "from pathlib import Path; assert Path('feature.txt').read_text() == 'good'"
 
 # Receives the provider name explicitly; it never searches PATH. Asked to stream, it prints its
@@ -1972,10 +1972,360 @@ def scenario_verification(env: Env) -> None:
     env.stop()
 
 
+# What the Execution Center's checks change in the page: answers of the execution view held back, refused (409) or
+# lost, a stop the backend offers as on POSIX, and posts of a run counted (and answered without starting one when
+# asked). Everything else reaches the real server.
+INTERCEPT = r"""(() => {
+  if (window.__ec) return true;
+  const real = window.fetch.bind(window);
+  const ec = window.__ec = { conflicts: 0, offline: 0, delay: 0, stop: false, runs: 0, fakeRun: false, views: 0 };
+  const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  window.fetch = async (input, init = {}) => {
+    const path = new URL(typeof input === "string" ? input : input.url, location.href).pathname;
+    const method = (init.method || "GET").toUpperCase();
+    if (method === "GET" && /\/execution$/.test(path)) {
+      ec.views += 1;
+      if (ec.conflicts > 0) { ec.conflicts -= 1; return json({ error: "The task's state.json cannot be read now", code: "conflict" }, 409); }
+      if (ec.offline > 0) { ec.offline -= 1; throw new TypeError("Failed to fetch"); }
+      const response = await real(input, init);
+      if (ec.delay > 0) { const wait = ec.delay; ec.delay = 0; await new Promise((resolve) => setTimeout(resolve, wait)); }
+      if (!ec.stop) return response;
+      const data = await response.json();
+      for (const action of data.actions) if (action.kind === "stop") { action.available = true; action.why = null; }
+      return json(data, response.status);
+    }
+    if (method === "POST" && /\/run$/.test(path)) {
+      ec.runs += 1;
+      if (ec.fakeRun) return json({ started: true }, 202);
+    }
+    return real(input, init);
+  };
+  return true;
+})()"""
+
+
+def scenario_execution(env: Env) -> None:
+    """The Execution Center: a real run with Adaptive Execution, then saved states of every kind through the real API."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import execution_fixtures as fixtures  # noqa: PLC0415 - the tests' own builders, with the records' API
+    from patchrondo import sessions  # noqa: PLC0415
+    page = env.page
+    env.start()
+    env.open()
+    page.take_problems()
+    status, project = env.api("POST", "/api/projects", {"path": str(make_repo(env.root / "adaptive")), "name": "adaptive"})
+    env.api("PATCH", f"/api/projects/{project['id']}/config", {"tests": {
+        "enabled": True, "trust_acknowledged": True, "commands": [join_command([sys.executable, "-c", TEST_CODE])]}})
+    # Enabled as a person who edits config.json would; the Settings section is checked at the end.
+    file = Path(project["home"]) / "config.json"
+    saved = read_json(file)
+    saved["execution"] = {"enabled": True, "profile": "standard", "adaptive": True}
+    save_json(file, saved)
+    status, plain = env.api("POST", "/api/projects", {"path": str(make_repo(env.root / "plain")), "name": "plain"})
+    env.api("PATCH", "/api/settings", {"selected_project": project["id"], "onboarding_completed": True})
+
+    def created(owner: dict, title: str) -> tuple[str, Path]:
+        status, made = env.api("POST", f"/api/projects/{owner['id']}/tasks", {
+            "title": title, "description": "Create feature.txt containing the word good.", "developer": "claude", "reviewer": "codex"})
+        return made["id"], Path(owner["home"]) / "tasks" / made["id"]
+
+    def tab(owner: dict, task_id: str, name: str = "execution") -> None:
+        env.go(f"tasks/{owner['id']}/{task_id}/{name}")
+
+    overview = "(q('.ec-overview') || {}).innerText || ''"
+
+    # --- A task that was never recorded, and one that will be ---------------------------------------------------
+    legacy_id, legacy_path = created(plain, "Legacy task")
+    tab(plain, legacy_id)
+    env.expect("a task never recorded says so, and shows neither budgets nor attempts",
+               f"{overview}.includes('runs without Adaptive Execution') && q('.ec-overview .badge').innerText.trim() === 'Not recorded' "
+               "&& !q('.ec-budgets') && !q('.ec-attempt') && Boolean(q('.ec-legacy'))", 15)
+    tab(plain, legacy_id, "overview")
+    env.expect("its overview keeps the three cards it had", "qa('.task-overview .summary-card').length === 3 && !q('.ec-summary')", 10)
+    run_id, run_path = created(project, "Adaptive run")
+    tab(project, run_id)
+    env.expect("a task of a project that enables Adaptive Execution, before its first step, is not shown as adaptive",
+               f"{overview}.includes('no execution record yet') && q('.ec-overview .badge').innerText.trim() === 'Not recorded' "
+               "&& q('.ec-legacy').innerText.includes('Standard')", 15)
+
+    # --- A real run, followed while it works ------------------------------------------------------------------------
+    page.js(INTERCEPT)
+    env.control(mode="ok", develop_seconds=7, review_seconds=4, verdict="APPROVED", outcomes={}, issues=[], messages=3)
+    before = len(env.calls())
+    env.api("POST", f"/api/projects/{project['id']}/tasks/{run_id}/run", {})
+    env.expect("the developer is shown working, with its call", f"{overview}.includes('Claude is working as the developer: call CX-0001') "
+               "&& q('.ec-attempt[data-attempt=\"CX-0001\"]').innerText.includes('Running')", 20)
+    env.check("while it runs on native Windows, Stop is explained instead of offered" if os.name == "nt" else "while it runs, Stop is offered",
+              page.js("Boolean(q('.ec-no-stop')) && q('.ec-no-stop').innerText.includes('Ctrl+C') && !q('[data-action=stop]')") if os.name == "nt"
+              else page.js("Boolean(q('[data-action=stop]'))"))
+    env.shot("execution-developer")
+    if os.name == "nt":
+        # The page shows Stop wherever the backend offers it (as it does on POSIX); this backend still refuses.
+        page.js("(window.__ec.stop = true, true)")
+        page.js("(q('[data-action=refresh]').click(), true)")
+        env.expect("a stop the backend offers is a button", "Boolean(q('[data-action=stop]'))", 10)
+        page.js("(q('[data-action=stop]').click(), true)")
+        page.wait("Boolean(q('.dialog'))", 5, "the stop confirmation")
+        page.js("(q('.dialog .btn.danger').click(), true)")
+        env.expect("and the backend's refusal is reported as it gave it", "q('#toasts').innerText.includes('not available on native Windows')", 10)
+        page.js("(window.__ec.stop = false, true)")
+    env.expect("then the reviewer, with a call of its own", f"{overview}.includes('Codex is working as the reviewer') "
+               "&& qa('.ec-attempt').length === 2", 30)
+    env.shot("execution-reviewer")
+    done = env.wait_state(run_path, lambda s: s["status"] == "done", 90)
+    env.expect("the completed task says so and keeps every call", f"{overview}.includes('Completed') && qa('.ec-attempt').length === 2", 20)
+    env.expect("the reviewer's Codex call shows its tokens and never Claude turns",
+               "q('.ec-attempt[data-attempt=\"CX-0002\"]').innerText.includes('tokens') && !q('.ec-attempt[data-attempt=\"CX-0002\"]').innerText.includes('turns') "
+               "&& q('.ec-budget[data-scope=phase]').innerText.includes('not applicable to Codex')", 10)
+    env.check("the budgets show their own units, never one total", page.js(
+        "qa('.ec-budget[data-scope=task] .ec-line').map((el) => el.dataset.unit).join(',') === 'provider_calls,seconds' "
+        "&& q('.ec-budget[data-scope=task]').innerText.includes('2 of 60 charged')"), page.js("q('.ec-budgets').innerText.slice(0, 600)"))
+    calls, kept = len(env.calls()), digest(run_path / "state.json")
+    time.sleep(5)  # the page keeps reading while it is open
+    env.check("reading the open view called no agent and wrote nothing",
+              len(env.calls()) == calls == before + 2 and digest(run_path / "state.json") == kept, f"{calls - before} calls")
+    env.shot("execution-done")
+
+    # --- Saved states of every kind -----------------------------------------------------------------------------------
+    tasks = {}
+    for name in fixtures.SCENARIOS:
+        task_id, path = created(project, f"Execution {name.replace('_', ' ')}")
+        fixtures.apply(path, name, read_json, save_json)
+        tasks[name] = (task_id, path)
+    fixtures.logs(tasks["continuations"][1], "iteration-001/review/attempt-001/reviewer.stdout.log")
+    digests = {name: digest(path / "state.json") for name, (task_id, path) in tasks.items()}
+    calls = len(env.calls())
+
+    task_id, path = tasks["continuations"]
+    tab(project, task_id)
+    row = "(id) => (q(`.ec-attempt[data-attempt=\"${id}\"]`) || {}).innerText || ''"
+    env.expect("continuations of the developer and of the reviewer are told apart from first calls",
+               f"({row})('CX-0002').includes('Automatic continuation after CX-0001') && ({row})('CX-0004').includes('Automatic continuation after CX-0003') "
+               f"&& ({row})('CX-0003').includes('First call of the step')", 15)
+    env.check("calls of an earlier step are marked as known from the history, with limited details",
+              page.js(f"({row})('CX-0001').includes('From the history') && !({row})('CX-0003').includes('From the history')"))
+    env.check("a review that could not be read is a call without an answer; the new review is an answer",
+              page.js(f"({row})('CX-0003').includes('Ended without an answer') && ({row})('CX-0004').includes('Answer received')"))
+    page.js("(q('.ec-attempt[data-attempt=\"CX-0004\"] > summary').click(), true)")
+    env.expect("a continuation asked natively says why the checkpoint resume was used, and its usage is unknown, not zero",
+               f"({row})('CX-0004').includes('native resume is not validated') && ({row})('CX-0004').includes('tokens unknown')", 10)
+    env.check("the policy says native resume was asked for and is never used for real CLIs", page.js(f"{overview}.includes('native resume requested')"))
+    secret = [fixtures.SESSION_ID, sessions.reference(task_id, "CX-0004", "codex", "reviewer", fixtures.SESSION_ID),
+              sessions.reference(task_id, "CX-0001", "claude", "developer", fixtures.SESSION_ID)]
+    shown = page.js("document.documentElement.outerHTML")
+    env.check("no session ID, session reference, PID or private path reaches the page",
+              not any(value in shown for value in secret) and "/private/" not in shown and str(env.root) not in page.js("q('.execution').innerText"))
+    page.js("(q('.ec-timeline').scrollIntoView(), true)")
+    env.shot("execution-continuations")
+    page.js("(q('.ec-attempt[data-attempt=\"CX-0003\"] > summary').click(), true)")
+    page.wait("Boolean(q('.ec-attempt[data-attempt=\"CX-0003\"] .ec-attempt-body button'))", 5, "the log of the call")
+    page.js("(q('.ec-attempt[data-attempt=\"CX-0003\"] .ec-attempt-body button').click(), true)")
+    env.expect("a call's log opens in the Logs tab", "location.hash.endsWith('/logs') && q('.log-view').innerText.includes('synthetic log')", 10)
+
+    task_id, path = tasks["budget"]
+    tab(project, task_id)
+    env.expect("an exhausted budget says which line and why nothing starts",
+               "Boolean(q('.ec-blocker')) && q('.ec-blocker').innerText.includes('A budget allows no further agent call') "
+               "&& q('.ec-blocker').innerText.includes('step budget of agent calls: 2 of 2 used')", 15)
+    env.expect("the header's Resume, which would start no agent call, is not the primary action",
+               "Boolean(byText('Resume', '.task-head button')) && !byText('Resume', '.task-head button').classList.contains('primary')", 10)
+    env.check("Resume is not offered, and no budget amendment pretends to exist",
+              page.js("!q('[data-action=resume]') && q('.ec-unavailable').textContent.includes(\"Change the task's budget\") && !byText('Change the task\\'s budget', 'button')"))
+    env.check("the exhausted line and the refusal are shown in the step's units",
+              page.js("q('.ec-budget[data-scope=phase] .ec-line[data-unit=provider_calls]').innerText.includes('Exhausted') "
+                      "&& q('.ec-budgets .card-head').innerText.includes('Next call refused')"))
+    page.js("(q('.ec-attempt[data-attempt=\"CX-0003\"] > summary').click(), true)")
+    env.expect("a timed-out call's unknown turns are charged the most allowed and said to be unknown",
+               f"({row})('CX-0003').includes('turns unknown') && ({row})('CX-0003').includes('its turn limit: usage unknown')", 10)
+    env.shot("execution-budget")
+    page.js("(q('.ec-budgets').scrollIntoView(), true)")
+    env.shot("execution-budget-lines")
+    env.api("PATCH", "/api/settings", {"theme": "light"})
+    env.expect("the light theme applies", "document.documentElement.dataset.theme === 'light'", 10)
+    env.shot("execution-budget-light")
+    env.api("PATCH", "/api/settings", {"theme": "dark"})
+    page.wait("document.documentElement.dataset.theme === 'dark'", 10, "the dark theme")
+
+    task_id, path = tasks["stagnation"]
+    tab(project, task_id)
+    env.expect("a stagnation pause shows the count, the threshold and a window that was not counted",
+               "q('.ec-progress').innerText.includes('2 of 2') && q('.ec-progress').innerText.includes('Work observed, not verified') "
+               "&& q('.ec-progress').innerText.includes('Not counted: nothing was verified in it') "
+               "&& q('.ec-blocker').innerText.includes('Iterations in a row brought no verified progress')", 15)
+    env.check("verified progress is named apart from activity", page.js("q('.ec-progress').innerText.includes('Last verified progress: iteration 1')"))
+    env.shot("execution-stagnation")
+    page.js("(q('.ec-progress').scrollIntoView(), true)")
+    env.shot("execution-stagnation-progress")
+
+    task_id, path = tasks["regression"]
+    tab(project, task_id)
+    env.expect("a regression pause names its records", "q('.ec-blocker').innerText.includes('Something that passed now fails') "
+               "&& q('.ec-progress').innerText.includes('Confirmed regression') && q('.ec-blocker').innerText.includes('E-0002')", 15)
+
+    task_id, path = tasks["adaptive_missing"]
+    tab(project, task_id)
+    env.expect("a missing adaptive record is an integrity error, never a count of zero",
+               "q('.ec-integrity').innerText.includes('count of iterations without progress is unknown') && q('.ec-integrity').innerText.includes('Release-blocking') "
+               "&& q('.ec-progress').innerText.includes('unknown, not zero') && !q('.ec-progress').innerText.includes('0 of 2')", 15)
+    env.check("Resume is offered with the integrity problem in front of it, not as the safe primary action",
+              page.js("Boolean(q('[data-action=resume]')) && !q('[data-action=resume]').classList.contains('primary') "
+                      "&& q('.ec-actions').innerText.includes('Integrity problem: read it first')"))
+    env.expect("the header's Resume is not drawn as the safe primary action either",
+               "Boolean(byText('Resume', '.task-head button')) && !byText('Resume', '.task-head button').classList.contains('primary')", 10)
+    page.js("(byText('Resume', '.task-head button').click(), true)")
+    env.expect("and its confirmation shows the integrity problem first",
+               "Boolean(q('.dialog')) && q('.dialog').innerText.includes('Read this before resuming') && q('.dialog').innerText.includes('unknown, not zero')", 10)
+    page.press("Escape")
+    page.wait("!q('.dialog')", 5, "the confirmation to close")
+    env.shot("execution-integrity")
+
+    task_id, path = tasks["corrupt"]
+    tab(project, task_id)
+    env.expect("a corrupt execution record is unavailable, with its reason, and no budget is invented",
+               "q('.ec-overview .badge').innerText.includes('Record unavailable') && q('.ec-integrity').innerText.includes('execution record cannot be read') "
+               "&& q('.ec-budgets').innerText.includes('cannot be shown')", 15)
+
+    task_id, path = tasks["uncertain"]
+    tab(project, task_id)
+    env.expect("an uncertain call offers the read-only diagnosis and the release only as a command for a terminal",
+               f"q('.ec-actions').innerText.includes('patchrondo release-attempt {task_id} CX-0001') "
+               "&& q('.ec-actions').innerText.includes('--confirm-stopped') && !qa('.ec-actions button').some((b) => /^Release/.test(b.textContent.trim())) "
+               "&& !q('[data-action=resume]')", 15)
+    env.check("the uncertain call is shown as one whose processes may still run",
+              page.js(f"({row})('CX-0001').includes('End not confirmed') && ({row})('CX-0001').includes('What it started may still run')"))
+
+    task_id, path = tasks["many"]
+    tab(project, task_id)
+    ids = "qa('.ec-attempt').map((el) => el.dataset.attempt)"
+    env.expect("a long history lists the latest calls first and offers the earlier ones", f"{ids}.length === 20 && !q('[data-action=earlier]').hidden", 15)
+    page.js("(q('[data-action=earlier]').click(), true)")
+    env.expect("earlier calls are loaded through the attempts API, each once", f"{ids}.length === 35 && new Set({ids}).size === 35 && q('[data-action=earlier]').hidden", 15)
+    page.js("(q('[data-action=refresh]').click(), true)")
+    time.sleep(1)
+    env.check("a refresh adds no duplicate", page.js(f"{ids}.length === 35 && new Set({ids}).size === 35"))
+    first = page.js(f"{ids}[0]")
+    page.js("(q('[data-action=order]').click(), true)")
+    env.check("the order can be reversed", page.js(f"{ids}[0]") != first and page.js(f"{ids}[0]") == "CX-0001", f"{first} -> {page.js(ids + '[0]')}")
+    page.js("(q('[data-action=order]').click(), true)")
+    page.js("(q('.ec-attempt > summary').focus(), true)")
+    for kind in ("keyDown", "keyUp"):  # a real Enter, carrying its character, as a person's key press does
+        page.call("Input.dispatchKeyEvent", {"type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13,
+                                             **({"text": "\r"} if kind == "keyDown" else {})})
+    env.expect("a call opens from the keyboard", "q('.ec-attempt').open === true", 5)
+    env.check("every call is reachable with the keyboard and named", page.js(
+        "qa('.ec-attempt > summary').every((el) => el.tabIndex === 0) && qa('[role=progressbar]').every((el) => el.getAttribute('aria-label') && el.getAttribute('aria-valuetext'))"))
+    page.viewport(390, 844)
+    time.sleep(0.5)
+    wide = page.js("qa('.execution *').filter(visible).filter((el) => el.getBoundingClientRect().right > innerWidth + 1 && !el.closest('pre, .tabs')).map((el) => el.className || el.tagName).slice(0, 3)")
+    env.check("on a phone-sized window nothing of the Execution Center runs off the screen", not wide, str(wide))
+    env.shot("execution-phone")
+    page.viewport(1440, 900)
+    env.check("passive reads of every saved state called no agent and changed no state",
+              len(env.calls()) == calls and all(digest(path / "state.json") == digests[name] for name, (task_id, path) in tasks.items()))
+
+    # --- Polling that meets refusals, failures and a slow answer -------------------------------------------------------
+    task_id, path = tasks["continuations"]
+    tab(project, task_id)
+    page.wait("Boolean(q('.ec-overview'))", 10, "the Execution Center")
+    page.js(INTERCEPT)
+    page.js("(window.__ec.conflicts = 2, q('[data-action=refresh]').click(), true)")
+    env.expect("a 409 while the state is written keeps the last view and says so", "q('.execution').innerText.includes('PatchRondo is saving this task') && Boolean(q('.ec-overview'))", 10)
+    env.expect("and the page recovers by itself", "!q('.execution').innerText.includes('PatchRondo is saving this task') && window.__ec.conflicts === 0", 15)
+    page.js("(window.__ec.offline = 1, q('[data-action=refresh]').click(), true)")
+    env.expect("a lost connection is about the page, never an agent failure", "q('.execution').innerText.includes('not about the agents')", 10)
+    env.expect("and it recovers too", "!q('.execution').innerText.includes('Not refreshed')", 15)
+    # An answer held back while the saved state changes, as a run saves it (with a new time): the change reaches the
+    # page through its change events while the slow answer is still on its way; the newer state is what stays shown.
+    page.js("(window.__ec.delay = 1500, q('[data-action=refresh]').click(), true)")
+    time.sleep(0.2)
+    state = read_json(path / "state.json")
+    state["last_error"]["message"] = "Interrupted again, from another session."
+    state["updated_at"] = "2026-11-22T10:00:00+00:00"
+    save_json(path / "state.json", state)
+    env.expect("an answer asked for later is the one shown, after the slower earlier one",
+               "q('.ec-blocker').textContent.includes('Interrupted again, from another session')", 10)
+    time.sleep(1)
+    env.check("and it is not replaced by the earlier answer", page.js("q('.ec-blocker').textContent.includes('Interrupted again, from another session')"))
+
+    # --- Actions: one submission, a refusal of the backend, a task that changed meanwhile --------------------------------
+    page.js("(window.__ec.fakeRun = true, window.__ec.runs = 0, true)")
+    page.js("(q('[data-action=resume]').click(), true)")
+    page.wait("Boolean(q('.dialog'))", 10, "the run confirmation")
+    page.js("(() => { const go = q('.dialog .btn.primary'); go.click(); go.click(); go.click(); return true; })()")
+    env.expect("pressing Resume three times submits once", "!q('.dialog') && window.__ec.runs === 1", 10, "String(window.__ec.runs)")
+    page.js("(window.__ec.fakeRun = false, true)")
+    worktree = Path(state["worktree"])
+    moved = worktree.with_name(worktree.name + "-moved")
+    worktree.rename(moved)
+    try:
+        page.js("(q('[data-action=resume]').click(), true)")
+        page.wait("Boolean(q('.dialog'))", 10, "the run confirmation")
+        page.js("(q('.dialog .btn.primary').click(), true)")
+        env.expect("a Resume the backend refuses is reported with its reason, and nothing runs",
+                   "q('#toasts').innerText.includes('The task worktree was not found')", 10)
+    finally:
+        moved.rename(worktree)
+    env.check("no agent was called by any of it", len(env.calls()) == calls)
+    state = read_json(path / "state.json")
+    state["status"] = "done"
+    save_json(path / "state.json", state)
+    page.js("(q('[data-action=resume]') ? (q('[data-action=resume]').click(), true) : false)")
+    env.expect("a Resume pressed after the task changed elsewhere is checked again and not offered", "q('#toasts').innerText.includes('not available any more') || !q('[data-action=resume]')", 10)
+
+    # --- Settings: the project's section, judged by the backend; a bound task keeps its policy ---------------------------
+    config_file = Path(project["home"]) / "config.json"
+    bound = read_json(run_path / "state.json")["execution"]
+    env.go(f"settings/{project['id']}/execution")
+    env.expect("Settings has an Execution section showing the saved profile and its limits",
+               "Boolean(q('.settings-card')) && q('[aria-label=\"Execution profile\"] [aria-checked=true]').innerText.trim() === 'Standard' "
+               "&& q('.ec-limits').innerText.includes('Each developer call') && q('.settings-body').innerText.includes('never raises an active task')", 15)
+    env.check("native session resume is shown off and not offered as a control",
+              page.js("q('.settings-body').innerText.includes('not validated with real providers') && !q('[aria-label=\"Native session resume\"]')"))
+    env.shot("execution-settings")
+    page.click(text="Fast", selector="[aria-label=\"Execution profile\"] [role=radio]")
+    env.expect("choosing a profile shows its limits and enables saving",
+               "q('.ec-limits').innerText.includes('30 min') && !byText('Save changes', '.settings-card button').disabled", 10)
+    page.click(text="Save changes", selector=".settings-card button")
+    env.expect("the choice is saved", "q('#toasts').innerText.includes('Settings saved')", 10)
+    written = read_json(config_file)["execution"]
+    env.check("the section is saved through the backend's validation, with what it did not show kept",
+              (written["profile"], written["enabled"], written["adaptive"], written["continuation"]["checkpoint_resume"], written["no_progress_windows"])
+              == ("fast", True, True, True, 2), str(written))
+    after = read_json(run_path / "state.json")["execution"]
+    env.check("a task already recorded keeps the policy and budget it was bound to", after == bound and after["policy"]["profile"] == "standard")
+    tab(project, run_id)
+    env.expect("and its Execution Center says so", f"{overview}.includes('the project now says Fast, for tasks recorded afterwards') "
+               "&& q('.ec-overview .vc-stat:nth-child(2) .summary-value').innerText.trim() === 'Standard'", 15)
+    env.go(f"settings/{project['id']}/execution")
+    page.wait("Boolean(q('[aria-label=\"Execution profile\"]'))", 10, "the Execution settings")
+    kept = digest(config_file)
+    page.click(text="Custom", selector="[aria-label=\"Execution profile\"] [role=radio]")
+    page.wait("qa('.ec-limits input').length === 12", 5, "the editor of the custom limits")
+    page.js("(() => { const input = q('[aria-label=\"Each developer call: Claude turns\"]'); input.value = '30'; "
+            "input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()")
+    page.click(text="Save changes", selector=".settings-card button")
+    env.expect("a configuration the backend refuses is reported with its reason", "q('.settings-card .form-error').innerText.includes('inconsistent')", 10,
+               "q('.settings-card .form-error').innerText")
+    env.check("and nothing is written", digest(config_file) == kept)
+    page.click(text="Discard", selector=".settings-card button")
+    page.viewport(390, 844)
+    time.sleep(0.4)
+    wide = page.js("qa('.settings-body *').filter(visible).filter((el) => el.getBoundingClientRect().right > innerWidth + 1).map((el) => el.className || el.tagName).slice(0, 3)")
+    env.check("on a phone-sized window the Execution settings stay on the screen", not wide, str(wide))
+    page.viewport(1440, 900)
+
+    # The refusals provoked above (a stop on native Windows, a run without its worktree, an inconsistent configuration)
+    # are logged by the browser; nothing else may be.
+    problems = [item for item in page.take_problems() if not ("409 (Conflict)" in item and (item.endswith("/stop") or item.endswith("/run")))
+                and not ("400 (Bad Request)" in item and item.endswith("/config"))]
+    env.check("execution: no console errors, exceptions or CSP violations", not problems, "; ".join(problems)[:2500])
+    env.stop()
+
+
 SCENARIO_FUNCTIONS = {"wizard": scenario_wizard, "run": scenario_run, "live": scenario_live, "restart": scenario_restart, "reconnect": scenario_reconnect,
                       "recovery": scenario_recovery, "projects": scenario_projects, "legacy": scenario_legacy, "quality": scenario_quality,
                       "start": scenario_start, "agents": scenario_agents, "criteria": scenario_criteria,
-                      "verification": scenario_verification}
+                      "verification": scenario_verification, "execution": scenario_execution}
 
 
 def main(argv: list[str] | None = None) -> int:

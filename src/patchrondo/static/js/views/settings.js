@@ -12,9 +12,9 @@ import { importDialog, removeProject, renameDialog } from "./projects.js";
 
 const SECTIONS = [
   ["general", "General", "settings"], ["agents", "Agents", "user"], ["workflow", "Workflow", "repeat"], ["tests", "Tests", "flask"],
-  ["recovery", "Recovery", "clock"], ["rag", "RAG", "database"], ["advanced", "Advanced", "code"],
+  ["recovery", "Recovery", "clock"], ["execution", "Execution", "gauge"], ["rag", "RAG", "database"], ["advanced", "Advanced", "code"],
 ];
-const PROJECT_ONLY = new Set(["workflow", "tests", "recovery", "rag"]);
+const PROJECT_ONLY = new Set(["workflow", "tests", "recovery", "execution", "rag"]);
 
 function row(label, hint, control, { block = false } = {}) {
   return h("div", { class: `setting${block ? " block" : ""}` },
@@ -307,6 +307,115 @@ export default function mount(root, route, ctx) {
     ];
   }
 
+  // Adaptive Execution (Phase 2.5): the project's `execution` section, sent whole and judged by the backend's own
+  // validation. A task keeps the policy and budgets it was bound to at its first recorded step.
+  function projectExecution(current, settings) {
+    const info = settings.execution;
+    if (!info) return [callout({ tone: "warn", iconName: "alert", title: "Execution settings are not available", body: "This backend does not report them." })];
+    const saved = info.section ? structuredClone(info.section) : null;
+    const values = { profile: info.profile || "standard" };
+    const unitWord = { claude_turns: "Claude turns", provider_calls: "agent calls", seconds: "seconds" };
+    const enabled = toggle({ checked: info.enabled, label: "Adaptive Execution" });
+    const adaptive = toggle({ checked: info.adaptive, label: "Adaptive policy" });
+    const checkpoint = toggle({ checked: info.checkpoint_resume, label: "Checkpoint resume" });
+    const [low, high] = info.bounds.no_progress_windows;
+    const windows = numberInput({ value: info.no_progress_windows, min: low, max: high, unit: "iterations", label: "Iterations without verified progress" });
+    const windowsProblem = h("div", { class: "field-error", role: "alert" });
+    const limitsBox = h("div", {});
+    const switchNote = h("div", {});
+    let custom = null; // the editor of the custom limits, while Custom is chosen
+    const summary = (limits) => `Developer ${limits.call.developer.claude_turns} turns and ${duration(limits.call.developer.seconds)} per call, `
+      + `${limits.phase.developer.provider_calls} calls per step · reviewer ${limits.call.reviewer.claude_turns} turns per call · ${limits.task.provider_calls} calls per task`;
+    const profile = segmented({ label: "Execution profile", value: values.profile, options: [
+      { value: "fast", label: "Fast", tip: summary(info.profiles.fast) }, { value: "standard", label: "Standard", tip: summary(info.profiles.standard) },
+      { value: "deep_autonomous", label: "Deep autonomous", tip: summary(info.profiles.deep_autonomous) }, { value: "custom", label: "Custom", tip: "Every limit set here" }],
+    onChange: (value) => { values.profile = value; drawLimits(); profile.dispatchEvent(new Event("change", { bubbles: true })); } });
+    // The limits of the chosen profile: the saved ones (with what config.json narrows) for the saved profile.
+    const shown = () => (values.profile === info.profile && info.limits ? info.limits : info.profiles[values.profile] || info.limits || info.profiles.standard);
+    const ROWS = [["call", "developer", "Each developer call"], ["call", "reviewer", "Each reviewer call"], ["phase", "developer", "Each developer step"],
+      ["phase", "reviewer", "Each reviewer step"], ["task", null, "The whole task"]];
+    function drawLimits() {
+      const table = shown();
+      const narrowed = new Set(values.profile === info.profile ? info.explicit : []);
+      clear(switchNote, info.profile === "custom" && values.profile !== "custom" ? callout({ tone: "warn", iconName: "alert", title: "The custom limits will be replaced",
+        body: "A named profile's limits apply instead of the limits written for Custom; saving removes those." })
+        : info.explicit.length && values.profile !== info.profile && values.profile !== "custom" ? callout({ tone: "accent", iconName: "info", title: "Limits narrowed in config.json are kept",
+          body: `${info.explicit.join(", ")} stay as written. A named profile can only be narrowed: saving is refused if one of them is above this profile's limit.` }) : null);
+      if (values.profile === "custom") {
+        const inputs = {};
+        const rows = ROWS.map(([scale, role, label]) => h("tr", {}, h("th", { scope: "row" }, label),
+          ...["claude_turns", "provider_calls", "seconds"].map((unit) => {
+            const value = (role ? table[scale]?.[role] : table[scale])?.[unit];
+            const bound = info.bounds.limits[`${scale}.${unit}`];
+            if (!bound) return h("td", { class: "faint" }, "—");
+            const control = numberInput({ value, min: bound[0], max: bound[1], unit: unit === "seconds" ? "s" : "", label: `${label}: ${unitWord[unit]}` });
+            inputs[`${scale}.${role || ""}.${unit}`] = control;
+            return h("td", {}, control);
+          })));
+        custom = { read() {
+          const limits = { call: { developer: {}, reviewer: {} }, phase: { developer: {}, reviewer: {} }, task: {} };
+          for (const [key, control] of Object.entries(inputs)) {
+            const [scale, role, unit] = key.split(".");
+            try { (role ? limits[scale][role] : limits[scale])[unit] = control.read(); } catch (problem) {
+              throw Object.assign(new Error(`${control.input.getAttribute("aria-label")}: ${problem.message}.`), { target: control.input });
+            }
+          }
+          return limits;
+        } };
+        clear(limitsBox, h("table", { class: "ec-limits" }, h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", { scope: "col" }, "Claude turns"),
+          h("th", { scope: "col" }, "Agent calls"), h("th", { scope: "col" }, "Time (seconds)"))), h("tbody", {}, rows)),
+        h("div", { class: "field-hint" }, "A call may not exceed its step, nor a step its task: PatchRondo checks this when you save. Codex calls are budgeted by calls and time only."));
+        return;
+      }
+      custom = null;
+      const cell = (scale, role, unit) => {
+        const value = (role ? table[scale]?.[role] : table[scale])?.[unit];
+        if (value == null) return h("td", { class: "faint" }, "—");
+        const key = `${scale}.${role ? `${role}.` : ""}${unit}`;
+        return h("td", { class: "num" }, unit === "seconds" ? duration(value) : String(value), narrowed.has(key) ? h("span", { class: "chip", "data-tip": "Narrowed in config.json" }, "set") : null);
+      };
+      clear(limitsBox, h("table", { class: "ec-limits" }, h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", { scope: "col" }, "Claude turns"),
+        h("th", { scope: "col" }, "Agent calls"), h("th", { scope: "col" }, "Time"))),
+      h("tbody", {}, ROWS.map(([scale, role, label]) => h("tr", {}, h("th", { scope: "row" }, label), cell(scale, role, "claude_turns"),
+        cell(scale, role, "provider_calls"), cell(scale, role, "seconds"))))),
+      h("div", { class: "field-hint" }, "Starting values to calibrate, not a statement of what a CLI or a plan allows. Tokens are observed only, never limited."));
+    }
+    drawLimits();
+    const nativeText = info.native_resume === "off"
+      ? (info.native_resume_available ? "Off." : "Off. Native session resume is not validated with real providers in this version, so it is not offered here.")
+      : `config.json asks for it (${info.native_resume}), and it is kept as written. A real CLI is never resumed natively before it is validated with real providers.`;
+    return [
+      callout({ tone: "accent", iconName: "gauge", title: "Applies to tasks recorded from now on",
+        body: "A task is bound to this policy and its budgets when its first agent step starts, and keeps them until it ends. Changing anything here never raises an active task's budget and never changes a task already recorded. Open a task's Execution tab to see the policy it is bound to." }),
+      formCard({ title: "Adaptive Execution", intro: "Records every agent call as an attempt with frozen budgets in their own units, and may let a step go on or pause a task that makes no verified progress. Off by default.", onDirty: setDirty,
+        rows: [
+          row("Adaptive Execution", "Recorded calls and budgets for the next steps of this project's tasks that have no record yet.", enabled),
+          row("Profile", "The limits of a call, a step and a task. Hover a profile for its main limits.", profile),
+          h("div", { class: "setting block" }, switchNote, limitsBox),
+          row("Adaptive policy", "May continue a developer's call that reached its turn limit while the files change, ask once more for a review that could not be read, and pause a task after iterations verified without progress. Never raises a limit or changes a model or a permission.", adaptive),
+          row("Checkpoint resume", "How a continuation is made: a new call with a brief of the work so far. Automatic continuation needs it.", checkpoint),
+          row("Pause after", `Iterations in a row verified without verified progress before the adaptive policy pauses the task. Allowed: ${low}–${high}.`, [windows, windowsProblem]),
+          row("Native session resume", nativeText, h("span", { class: "chip" }, info.native_resume === "off" ? "Off" : info.native_resume)),
+        ],
+        read: () => {
+          const section = saved ? structuredClone(saved) : {};
+          section.enabled = enabled.checked;
+          section.profile = values.profile;
+          section.adaptive = adaptive.checked;
+          section.continuation = { ...(section.continuation || {}), checkpoint_resume: checkpoint.checked };
+          try { section.no_progress_windows = windows.read(); } catch (problem) {
+            windowsProblem.textContent = problem.message;
+            throw Object.assign(new Error("Pause after: " + problem.message.toLowerCase() + "."), { target: windows.input });
+          }
+          if (custom) section.limits = custom.read();
+          else if (info.profile === "custom") delete section.limits;  // said in the form: the profile's limits apply
+          return { execution: section };
+        },
+        save: patchConfig }),
+      h("p", { class: "muted" }, "Budgets are frozen with each task; no amendment exists in this version. To go on after a budget is exhausted, create a follow-up task."),
+    ];
+  }
+
   function indexCard(current) {
     const index = detail.index || {};
     const last = index.last;
@@ -339,7 +448,8 @@ export default function mount(root, route, ctx) {
   function projectAdvanced(current, settings) {
     const raw = JSON.stringify({ repository: settings.repository, workflow: settings.workflow, tests: { enabled: settings.tests.enabled,
       trust_acknowledged: settings.tests.trust_acknowledged, commands: settings.tests.commands }, rag: settings.rag, recovery: settings.recovery,
-      ...(Object.keys(settings.agents).length ? { agents: settings.agents } : {}) }, null, 2);
+      ...(Object.keys(settings.agents).length ? { agents: settings.agents } : {}),
+      ...(settings.execution?.section ? { execution: settings.execution.section } : {}) }, null, 2);
     return [
       h("section", { class: "card" }, h("div", { class: "card-head" }, h("div", {}, h("h2", {}, "Configuration in effect"),
         h("div", { class: "field-hint" }, ["Read from ", h("span", { class: "mono" }, `${current.home}/config.json`), " with defaults filled in. Edit it through the sections on the left."])), copyButton(raw, "Copy JSON")),
@@ -374,7 +484,7 @@ export default function mount(root, route, ctx) {
       content = loadingBlock("Loading the project settings…");
     } else {
       const builder = { general: projectGeneral, agents: projectAgents, workflow: projectWorkflow, tests: projectTests, recovery: projectRecovery,
-        rag: projectRag, advanced: projectAdvanced }[section] || projectGeneral;
+        execution: projectExecution, rag: projectRag, advanced: projectAdvanced }[section] || projectGeneral;
       content = builder(current, detail.settings);
     }
     clear(el.body, content);

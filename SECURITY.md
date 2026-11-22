@@ -522,6 +522,27 @@ takes no lock and writes nothing; at most two run at a time per interface.
 No action of the page marks a criterion as verified or accepts a record the
 ledger does not count.
 
+## The Execution Center and execution settings
+
+The Execution tab (Phase 2.5, Step 14) reads `GET …/execution` and its pages
+of attempts, behind the same token and Host checks; the report holds no PID,
+job, session ID or reference, fingerprint, absolute path, launch record,
+prompt or transcript, and its saved messages are masked and redacted before
+they reach the page, which inserts them as text. Reading it takes no lock,
+writes nothing and starts nothing; while a run works it is read at most every
+four seconds, and not at all while no view shows it. The page writes only
+through the existing Run and Stop routes, each behind its confirmation and
+the backend's own checks (the task lock, process truth, Stop refused on
+native Windows). Releasing an attempt that may still run stays a command
+the user runs in a terminal with `--confirm-stopped`; the page offers no
+button for it, and no control that amends a budget or a task's policy.
+
+Settings → Execution writes the project's `execution` section through
+`PATCH …/config`, whole, and only after `validate_config` accepted the whole
+configuration; a refused section writes nothing. A task already bound to a
+policy keeps it, so a project setting cannot raise an active task's budget.
+Native session resume has no control while no provider is validated.
+
 ## Local interface
 
 `patchrondo` starts an HTTP server for the browser interface. It is meant for

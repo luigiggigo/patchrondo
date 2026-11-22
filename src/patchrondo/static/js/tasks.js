@@ -174,7 +174,7 @@ export function phaseSentence(task) {
   return "Finishing";
 }
 
-const PAUSE_REASONS = {
+export const PAUSE_REASONS = {
   quota: "usage limit", authentication: "login required", configuration: "configuration problem",
   tests_disabled: "tests are disabled", stale_tests: "files changed after the tests", interrupted: "interrupted",
   timeout: "timeout", invalid_review: "unreadable review", max_turns: "Claude ran out of turns",
@@ -195,20 +195,21 @@ const PAUSE_REASONS = {
   adaptive_unreadable: "the saved count of iterations without progress cannot be read",
 };
 // How a recorded agent call ended (`execution.AttemptOutcome`), and whether what it started is known to have stopped.
-const CALL_OUTCOMES = {
-  COMPLETED: ["answered", "ok"], TURN_LIMIT_REACHED: ["ran out of turns", "warn"], QUOTA_EXHAUSTED: ["usage limit", "warn"],
+export const CALL_OUTCOMES = {
+  COMPLETED: ["answered", "ok"], TURN_LIMIT_REACHED: ["ran out of turns", "warn"], INCOMPLETE_HANDOFF: ["left an incomplete handoff", "warn"],
+  QUOTA_EXHAUSTED: ["usage limit", "warn"],
   TIMEOUT: ["timed out", "warn"], INTERRUPTED: ["interrupted", "warn"], PERMISSION_DENIED: ["access refused", "warn"],
   ENVIRONMENT_BLOCKED: ["not started", "warn"], INVALID_FINAL_OUTPUT: ["no usable answer", "warn"],
   PROVIDER_ERROR: ["the CLI failed", "warn"], UNKNOWN: ["ended in an unknown way", "neutral"],
   UNSUPPORTED_RESUME: ["did not confirm the resumed session", "warn"],
 };
-const TERMINATIONS = {
+export const TERMINATIONS = {
   exited: null, stopped: "Stopped with everything it started", not_started: "No process was started",
   unverified: "Stopped; what it started may still be running", released: "You stated that its processes stopped",
   reconciled: "Found ended with everything it started, after its run was lost; what it did is unknown",
 };
 // Why no automatic continuation followed a call (`execution.Declined`), as the engine recorded it.
-const NOT_CONTINUED = {
+export const NOT_CONTINUED = {
   not_the_developer: "only the developer's calls are continued", test_request: "a request for tests is not continued",
   not_settled: "the call did not end by itself", released_attempt: "a call of this step was released; what it did is unknown",
   limit_reached: "the review step already made its one new review", budget: "the budgets have too little left for another call",
@@ -222,7 +223,7 @@ const NOT_CONTINUED = {
   files_not_measured: "the effect of the last call on the files could not be measured",
 };
 // Why the window of an iteration counted towards stagnation or not (`adaptive.Cause`). Not counted is never stagnation.
-const WINDOW_CAUSES = {
+export const WINDOW_CAUSES = {
   verified_window: null, baseline_unavailable: "its start was not kept", observation_unavailable: "its end could not be observed",
   snapshot_unknown: "the files could not be fingerprinted", ledger_discontinuous: "the evidence ledger is not the one its start read",
   source_unreadable: "a record of the task could not be read", effects_unknown: "what an agent call did is not known",
@@ -473,3 +474,73 @@ export function executorName(name, task) {
   return { developer: `${agentName(task?.developer)} · developer`, reviewer: `${agentName(task?.reviewer)} · reviewer`,
            runtime: "PatchRondo", user: "You" }[name] || humanize(name);
 }
+
+// --- Execution Center (Phase 2.5, Step 14) ---------------------------------------------------------------------------
+// Short labels for the codes of the execution report (`execreport.py`). The report's own sentences (`view.words`)
+// explain them; nothing here decides anything or fills in what the report does not say.
+
+export const EXECUTION_MODES = {
+  legacy: { label: "Not recorded", tone: "neutral", icon: "info" },
+  adaptive_disabled: { label: "Recorded · adaptive off", tone: "accent", icon: "gauge" },
+  adaptive_enabled: { label: "Adaptive Execution", tone: "accent", icon: "gauge" },
+  unavailable: { label: "Record unavailable", tone: "danger", icon: "alert" },
+};
+export const EXECUTION_PROFILES = { fast: "Fast", standard: "Standard", deep_autonomous: "Deep autonomous", custom: "Custom" };
+// How an agent call stands (`lifecycle`). A reviewer's request for changes is an answer, never a failure.
+export const LIFECYCLE = {
+  running: { label: "Running", tone: "accent", icon: "bolt" },
+  uncertain: { label: "End not confirmed", tone: "danger", icon: "alert" },
+  answer_received: { label: "Answer received", tone: "ok", icon: "check" },
+  failed: { label: "Ended without an answer", tone: "warn", icon: "alert" },
+  not_started: { label: "Not started", tone: "neutral", icon: "pause" },
+  released: { label: "Released by you", tone: "neutral", icon: "user" },
+  reconciled: { label: "Found ended", tone: "neutral", icon: "info" },
+  unknown: { label: "End not recorded", tone: "neutral", icon: "info" },
+};
+// Whether what a call started is known to have stopped (`process`).
+export const PROCESS_STATES = {
+  confirmed: { label: "Stopped, confirmed", tone: "ok" }, running: { label: "Running", tone: "accent" },
+  unresolved: { label: "May still run", tone: "danger" }, user_stated: { label: "Stopped, as you stated", tone: "warn" },
+  unknown: { label: "Not on record", tone: "neutral" },
+};
+// The signal of an iteration (`progress.classification`). Activity is never progress; unknown is never stagnation.
+export const SIGNALS = {
+  VERIFIED_PROGRESS: { label: "Verified progress", tone: "ok", icon: "check",
+    help: "Records that count show the task moved forward on the files as they are." },
+  OBSERVED_ACTIVITY: { label: "Work observed, not verified", tone: "accent", icon: "activity",
+    help: "Files changed, but nothing recorded shows that the task moved forward. Changed files are activity, not proof." },
+  NO_VERIFIED_PROGRESS: { label: "No verified progress", tone: "warn", icon: "pause",
+    help: "The iteration was verified, and nothing recorded showed progress." },
+  REGRESSION: { label: "Confirmed regression", tone: "danger", icon: "alert",
+    help: "Something records showed passing at the start of the iteration fails on the files at its end." },
+  UNKNOWN: { label: "Information unavailable", tone: "neutral", icon: "info",
+    help: "Nothing reliable could be said about this iteration: it neither counts nor resets the count." },
+};
+export const BUDGET_STATES = {
+  available: { label: "Available", tone: "ok" }, insufficient: { label: "Not enough for the next call", tone: "warn" },
+  exhausted: { label: "Exhausted", tone: "danger" }, unknown_charge: { label: "Unknown charge", tone: "warn" },
+  unlimited: { label: "Not limited", tone: "neutral" },
+};
+export const BUDGET_UNITS = { provider_calls: "Agent calls", claude_turns: "Claude turns", seconds: "Time", tokens: "Tokens" };
+export const BUDGET_SCOPES = { phase: "step", task: "task" };
+// What the adaptive policy decided (`course`), in a few words.
+export const COURSES = {
+  CONTINUE_ALLOWED: "The task could go on", PAUSE_STAGNATION: "Paused: no verified progress", PAUSE_REGRESSION: "Paused: a regression",
+  DEFER_UNVERIFIED: "Not judged: nothing reliable to count", PAUSE_UNCERTAIN: "Held: what a call did is unknown", NO_ADAPTIVE_ACTION: "No adaptive decision",
+};
+// What a reconciliation found about an uncertain call (`blocker.reconciliation.finding`).
+export const RECONCILIATION = {
+  never_started: "No process was ever started for it.", terminated_unrecorded: "It and everything it started were shown to have ended.",
+  active: "A process of it may still be running.", uncertain: "Whether its processes ended could not be shown.",
+  corrupt: "Its launch record cannot be read.",
+};
+// Why native resume was not used for a continuation (`sessions.Unavailable`).
+export const RESUME_REASONS = {
+  not_validated: "native resume is not validated with real providers yet", adapter_cannot_resume: "this run cannot resume a session",
+  not_durable: "the step's settings keep no session", session_unconfirmable: "the resumed call could not report its session",
+  no_session: "the call followed reported no usable session", session_unreadable: "the kept session cannot be read",
+  session_mismatch: "the kept session is not the one on record", capability_unknown: "the installed CLI's help could not be read",
+  resume_unsupported: "the installed CLI shows no resume by session", persistence_unknown: "the CLI does not show that it keeps sessions",
+  restrictions_unverified: "the CLI does not show the step's restrictions on resume", output_unverified: "the CLI does not show the answer checks on resume",
+  cli_changed: "the CLI changed since the session was made", settings_changed: "the step's settings changed", options_unsupported: "the step's settings cannot be passed on resume",
+};

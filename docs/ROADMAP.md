@@ -67,6 +67,14 @@ reported, not hidden; the run still starts its count again, a
 release-blocking item for the hardening of Step 15. See
 [architecture section 20](ARCHITECTURE.md#execution-report-and-dashboard-api-step-13).
 
+Execution Center implemented on November 22, 2026, as Step 14: the task's
+Execution tab shows that report (attempts, budgets, progress, the pause and
+the actions the backend carries out), and Settings → Execution edits the
+project's section through the backend's validation. It changes no decision,
+budget or policy of a task. The missing-adaptive-record restart stays the
+release-blocking item for Step 15. See
+[architecture section 20](ARCHITECTURE.md#execution-center-and-execution-settings-step-14).
+
 ## Separate proposal — 0.35 Evidence Engine
 
 The request called its verification runner "Phase 2, step 1". That numbering

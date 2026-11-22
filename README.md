@@ -84,7 +84,9 @@ The package metadata remains **0.2.1**. **0.3.0 is in development**; this is
 experimental software, with no stable release established. The next phase,
 Progress & Stagnation Detection, has its first parts in the source for tasks
 that opt into adaptive execution: progress signals and a stagnation policy
-(Phase 2.5, Steps 11-12; see the [roadmap](docs/ROADMAP.md)).
+(Phase 2.5, Steps 11-12), and an **Execution** tab that shows each recorded
+task's agent calls, budgets, progress and pause, with the project's execution
+settings in Settings (Steps 13-14; see the [roadmap](docs/ROADMAP.md)).
 The separate 0.35 Evidence Engine proposal already has a verification runner,
 provenance and invalidation, the acceptance gate, and a **Verification Center** with **evidence bundles** in
 the source; it is not that next phase. The Verification tab of a task says

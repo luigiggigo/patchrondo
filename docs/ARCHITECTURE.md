@@ -256,7 +256,7 @@ has not read when that happens.
 | `GET/PATCH/DELETE /api/projects/{id}`, `PATCH …/config`, `POST …/index` | Detail with the full configuration, rename, forget; edit configuration sections; update the retrieval index |
 | `POST /api/projects/{id}/tasks`, `GET …/tasks/{task}`, `…/files`, `…/log` | Create a task; state and documents; changed files; a slice of one log |
 | `GET …/tasks/{task}/activity?cursor=&before=&limit=` | A page of the task's activity journal: its end, or what follows or precedes a cursor |
-| `GET …/tasks/{task}/execution`, `…/execution/attempts?offset=&limit=`, `…/execution/attempts/{CX-NNNN}` | The execution report (Phase 2.5, Step 13, section 20): attempts, budgets, continuations, progress, blocker, actions; a page of attempts; one attempt |
+| `GET …/tasks/{task}/execution`, `…/execution/attempts?offset=&limit=`, `…/execution/attempts/{CX-NNNN}` | The execution report (Phase 2.5, Step 13, section 20): attempts, budgets, continuations, progress, blocker, actions; a page of attempts; one attempt. The Execution tab (Step 14) reads them |
 | `GET …/tasks/{task}/activity/stream?cursor=` | Server-sent events with what is appended to that journal |
 | `POST …/tasks/{task}/run`, `…/stop` | Start `patchrondo run`; interrupt it |
 | `POST /api/fs/list`, `POST /api/fs/pick`, `GET /api/providers`, `POST /api/providers/refresh` | Folder names for the list in the page; the system's folder dialog (`{"path"}` opens it, `{"id"}` asks for its answer, each request waiting at most 20 s); cached CLI status |
@@ -267,7 +267,9 @@ are merged into the saved file, checked as a whole by `core.validate_config`
 and only then written atomically under a short file mutex; a section that an
 older file lacks stays absent until it is edited. Test settings must arrive
 complete (`enabled`, `trust_acknowledged`, `commands`), so consent is never
-inherited from an earlier save. The editor round-trips argv arrays using
+inherited from an earlier save. The `execution` section also arrives whole
+and replaces the saved one (Step 14, section 20); a task already bound to a
+policy keeps it. The editor round-trips argv arrays using
 Windows C runtime quoting on Windows and POSIX quoting elsewhere. Neither form
 invokes a shell. A client may send a `request_id` with a creation request; a
 repeat with the same identifier returns the first result.
@@ -4062,3 +4064,129 @@ fails the checkpoint that writes the report.
   and foreign references, forged log IDs, an unreadable state, reads while
   checkpoints are replaced). `test_execution` lists the new reader. 16 new
   mutation protections (`report:`, 576 in all).
+
+### Execution Center and execution settings (Step 14)
+
+November 22, 2026. The dashboard shows the Step 13 report and edits the
+project's `execution` section. It decides nothing: no admission, sizing,
+continuation, count, progress judgement or gate is computed in the page, and
+no read starts an agent, takes a lock or writes a record. Only Run and Stop
+write, through the task page's existing confirmations and routes.
+
+**Where.** `static/js/views/execution.js`: `executionFeed` (one poller of
+`GET …/execution` per task page), `executionPanel` (the Execution tab),
+`executionCard` and `executionShown` (the card on the Overview of a task
+whose state has an `execution` key or an execution pause), `isExecutionKind`
+(the alert on the tab). Words for the report's codes are in
+`static/js/tasks.js` (`EXECUTION_MODES`, `LIFECYCLE`, `PROCESS_STATES`,
+`SIGNALS`, `BUDGET_STATES`, `BUDGET_UNITS`, `COURSES`, `RECONCILIATION`,
+`RESUME_REASONS`, and the exported `CALL_OUTCOMES`, `TERMINATIONS`,
+`NOT_CONTINUED`, `WINDOW_CAUSES`, `PAUSE_REASONS`); the report's own
+sentences (`view.words`) explain them. `views/task.js` adds the tab, the
+card, a `warning` for `runDialog` and the header's use of the report;
+`views/settings.js` adds `projectExecution`.
+
+**The tab**, top to bottom: freshness (only when a read failed), integrity
+issues with their code and whether they block a release, an overview
+(Rondo's mood from `task.runtime`, one sentence, the mode, the iteration and
+phase, the pause; four figures: who works now from the attempt the report
+calls `running`, the bound policy and what the project says now, the latest
+progress classification with the count, whether the next call fits from
+`budgets.next_call`; each role's provider and last call), the pause (title
+and help of its kind, what PatchRondo established and what remains unknown
+from the refusal, the reconciliation finding, the ruling and the attempt's
+`effects_unknown`, whether a Resume would start a call from `actions`, the
+saved message as text and the codes behind a *Technical details*), the
+actions, the budgets (each line of the step and of the task with its own
+unit, state, charged and remaining, unknown charges and whether it refuses
+the next call; observed usage apart), progress (count and threshold, or
+*unknown, not zero* when the report has none, the windows with why each did
+or did not count, the last decision with its recommendation, stale
+evidence), and the agent calls, then when the view was read.
+
+**Agent calls.** The report's 20 latest attempts plus pages of
+`…/execution/attempts?offset=&limit=` loaded on request (indices by attempt
+number, which is stable: new attempts only append), merged by ID with the
+view's own items taking precedence; a total that shrinks (a replaced state)
+drops the pages read before. Keyed rows (`dom.sync`) keep focus and open
+rows across updates. The kind of a call comes from `purpose`,
+`continuation.mode`, `ordinal` and the history's `resumed`: first call of
+the step, a new call after a pause (a Resume or a quota retry, which the
+attempt does not tell apart), an automatic continuation as a checkpoint or
+a native resume. `source: "history"` is shown as *known from the history,
+with limited details*.
+
+**Actions.** Only `view.actions` the backend marks available become
+controls. `resume`: the feed reads the view again (`fresh`), and only if it
+is still available opens `runDialog`, whose button posts `…/run` once
+(`busy`); the backend's refusal is shown as it gave it. `stop`: a button
+when available (POSIX), otherwise a visible explanation while a run is
+active; `stopRun` asks first. `diagnose_attempt` and `release_attempt`:
+the backend's commands as text to copy, the release with its warning and
+only when `available_from_cli`. Everything else unavailable is listed with
+the backend's reason. When the report says a Resume would return the saved
+state, or its integrity is `error`, the Resume of the tab and of the
+task's header is not primary and the confirmation shows the integrity
+message first; the run is still the backend's to accept.
+
+**Polling.** `executionFeed` reads when the task page fetched a new detail
+(the dashboard's change events follow each saved checkpoint), when a view
+becomes visible, and every 4 s while `task.runtime.active`; never while no
+view is attached or the document is hidden. One request at a time; a
+request asked for meanwhile follows it; answers are applied in request
+order (each reads the one atomically replaced `state.json`, so a later
+request never sees an older state). A failure keeps the last view: 409
+says the state is being saved, any other says the page could not reach
+PatchRondo, neither is an agent's failure; it is asked again after 0.8 s,
+doubling to 30 s. A 404 stops it. `revision` is compared through the
+sections' signatures, so an unchanged view redraws nothing. `destroy`
+clears its timer and listener.
+
+**Settings.** `App.config_view` gains `execution` (`_execution_settings`):
+whether the key is present, the section as saved, its validated values
+(defaults from `ExecutionSettings.parse({"enabled": False})` without one),
+the limits in effect, the limits written explicitly, the limits of the
+three named profiles, the bounds of `no_progress_windows` and of each limit
+(`HARD_LIMITS`), and `native_resume_available` (`sessions.VALIDATED_PROVIDERS`,
+empty). `App.update_config` accepts `execution` as one whole JSON object,
+validated with the rest of the candidate by `validate_config`
+(`execution.settings_of`) before the atomic write under `FileMutex`;
+nothing is merged from the section saved before. The form starts from the
+saved section, changes only what it shows, keeps `native_resume` as
+written, removes the custom limits only when a named profile replaces
+Custom (the form says so), and leaves every consistency rule to the
+backend. A bound task is resolved with `execution.governed(cfg, policy)`,
+so a project change reaches only tasks recorded afterwards.
+
+**Privacy.** The page reads no PID, session ID or reference, fingerprint,
+path or launch record (the report holds none); `session_kept` is shown as a
+yes or no. Saved messages and agent-reported values are inserted as text.
+
+- Not done here: budget amendments, a release from the dashboard, Stop on
+  native Windows, native resume for real providers, new continuation
+  triggers or policies, Strategy Recovery (Phase 3), changes to the gate.
+  The run's restart of a missing adaptive record from zero stays the
+  release-blocking item for Step 15.
+- Tests: `tests/test_execution_center.py` (settings shown with the profiles,
+  defaults without a section, a profile and a custom table written whole,
+  ten refused sections with nothing written, a task bound to Standard that
+  keeps its policy and budget through a project change to Fast and a real
+  Resume; each saved state of `tests/execution_fixtures.py` read through
+  `App` with every starter and writer patched to fail and nothing on disk
+  changed, no session ID or reference answered; every code of the report
+  worded in `tasks.js`, the pauses the tab explains equal to
+  `execreport.EXECUTION_KINDS`; what `execution.js` may fetch and read).
+  The `execution` scenario of `tools/ui_e2e.py` drives a real run with
+  Adaptive Execution and the saved states through the real server: legacy
+  and not yet recorded tasks, the developer and the reviewer working, a
+  completed task, continuations, history, logs, an exhausted budget,
+  unknown usage, Codex tokens, stagnation, regression, a missing adaptive
+  record, a corrupt record, an uncertain attempt, 35 calls in pages, no
+  duplicates, 409, a lost connection, a slow answer, one submission of
+  three presses, a Resume the backend refuses, a task changed elsewhere,
+  Stop offered and refused on native Windows, Settings (a profile saved, a
+  bound task unchanged, an inconsistent table refused), keyboard, a
+  phone-sized window and both themes. `test_execution` lists `app.py` with
+  the configuration's names only (`settings_of`, `ExecutionSettings`,
+  `ExecutionLimits`, `PROFILES`, `NO_PROGRESS_WINDOWS`, `HARD_LIMITS`,
+  `KEY`). 4 new mutation protections (`center:`, 580 in all).

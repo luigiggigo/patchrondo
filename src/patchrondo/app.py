@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import __version__, acceptance as criteria, activity, agents, bundle, doctor, environment, evidence, provenance, providers, rag
-from . import execreport, firstcommit, picker, recovery, repair, runfiles, runinfo, streams, verification
+from . import execreport, execution, firstcommit, picker, recovery, repair, runfiles, runinfo, sessions, streams, verification
 from .commands import join_command, split_command
 from .core import (DRAFT_FOLDER, TASK_OVERRIDES, VALID_AGENTS, WORKFLOW_LIMITS, AcceptanceRefused, attach_evidence, config,
                    create_task, decide_authorization, effective_config, gate_currency, preflight, recheck_acceptance,
@@ -49,7 +49,7 @@ SUMMARY_FIELDS = ("id", "title", "status", "phase", "iteration", "developer", "r
 DOCUMENTS = {"task": "task.md", "handoff": "handoff.md", "feedback": "feedback.md", "report": "report.md"}
 LOG_SUFFIXES = (".log", ".md", ".txt")
 ATTEMPT_LABELS = {"develop": "development", "review": "review"}
-CONFIG_SECTIONS = ("workflow", "tests", "rag", "recovery", "agents")
+CONFIG_SECTIONS = ("workflow", "tests", "rag", "recovery", "agents", "execution")
 WORKFLOW_FIELDS = ("max_iterations", "agent_timeout_seconds", "test_timeout_seconds", "claude_max_turns",
                    "allow_no_changes")
 RAG_LIMITS = {"max_chunks": (1, 50), "max_chars": (1000, 100000)}
@@ -480,6 +480,29 @@ class App:
                        "rag": {key: list(value) for key, value in RAG_LIMITS.items()},
                        "recovery": {key: list(value) for key, value in recovery.LIMITS.items()}},
             "quoting": "windows" if os.name == "nt" else "posix",
+            "execution": self._execution_settings(cfg),
+        }
+
+    @staticmethod
+    def _execution_settings(cfg: dict) -> dict:
+        """The project's `execution` section for Settings (Phase 2.5, Step 14): as saved, as validated, and the limits
+        of every named profile to compare. Read only; `validate_config` (`execution.settings_of`) accepted the section,
+        and judges every save of it again. A task keeps the policy it was bound to: nothing here reaches one."""
+        raw = cfg.get(execution.KEY)
+        settings = execution.settings_of(cfg) or execution.ExecutionSettings.parse({"enabled": False})  # its defaults
+        return {
+            "present": execution.KEY in cfg, "section": copy.deepcopy(raw) if isinstance(raw, dict) else None,
+            "enabled": settings.enabled, "profile": None if settings.profile is None else str(settings.profile),
+            "adaptive": settings.adaptive, "checkpoint_resume": settings.checkpoint_resume,
+            "native_resume": settings.native_resume, "no_progress_windows": settings.no_progress_windows,
+            "limits": None if settings.limits is None else settings.limits.to_dict(),
+            "explicit": sorted(f"{scale}.{role + '.' if role else ''}{unit}" for scale, role, unit in settings.explicit),
+            "profiles": {str(name): execution.ExecutionLimits.of(table).to_dict() for name, table in execution.PROFILES.items()},
+            "bounds": {"no_progress_windows": list(execution.NO_PROGRESS_WINDOWS),
+                       "limits": {f"{scale}.{unit}": [1, high] for (scale, unit), high in execution.HARD_LIMITS.items()}},
+            # Native session resume is never used for a real CLI before the validation with real providers: Settings
+            # offers no control for it while no provider is validated, and keeps what config.json says.
+            "native_resume_available": bool(sessions.VALIDATED_PROVIDERS),
         }
 
     def update_config(self, project: Project, patch: dict) -> dict:
@@ -516,6 +539,14 @@ class App:
                     raise ValueError("agents must be a JSON object")
                 else:
                     candidate["agents"] = {key: value for key, value in agents.items() if value is not None}
+            if "execution" in patch:
+                # The whole section, as Settings sends it: what it does not name is not kept from an earlier save.
+                # Judged by `execution.settings_of` through `validate_config` below, never here; a task already
+                # bound to a policy keeps it, so this applies to tasks recorded afterwards only.
+                section = patch["execution"]
+                if not isinstance(section, dict):
+                    raise ValueError("execution must be a JSON object: the whole section")
+                candidate["execution"] = copy.deepcopy(section)
             validate_config(copy.deepcopy(candidate), project.home)  # nothing invalid reaches the disk
             save_json(file, candidate)
         self.changed.set()

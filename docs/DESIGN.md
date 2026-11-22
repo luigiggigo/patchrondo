@@ -155,6 +155,48 @@ first, details progressively.
 - Past decisions in the timeline say *the gate then*, so a historical `PASS`
   is never read as the current one.
 
+**Execution** (`js/views/execution.js`), the Execution Center, answers "what
+are the agents doing, is the task moving, how much budget is left, why did
+it stop and what can I do", for somebody who will not read JSON or logs. It
+reuses the Verification Center's overview card, figures and action rows.
+
+- One card on top: Rondo with the mood of `task.runtime`, one sentence (who
+  works on which call, or why the task waits), the mode in words, and four
+  figures: who works now, the policy the task is bound to, the latest
+  progress signal, whether the next agent call fits the budgets. Integrity
+  problems come before it, in red, with their code and *Release-blocking*
+  where the report says so.
+- A task never recorded says so in one card and keeps its Overview as it
+  was; a task of a project that enables Adaptive Execution is *Not
+  recorded* until its first step, never shown as adaptive.
+- The pause: its title, what PatchRondo established, what remains unknown,
+  and whether a Resume would start an agent call; the saved message and the
+  codes only inside *Technical details*.
+- *What you can do* has controls only for what the backend carries out.
+  What it does not is listed under *Not available here* with its reason;
+  the release of an uncertain call is a command to copy with its warning,
+  never a button. A Resume of a task with an integrity problem, or one that
+  would start no agent call, is never the primary button, here or in the
+  header.
+- Budgets: one line per unit (agent calls, Claude turns, time), each with a
+  bar, its state in words and what is left, the step and the task side by
+  side; consumption is drawn in the accent color while there is room, amber
+  or red when a line cannot take a call. Observed usage is listed apart,
+  and *unknown* is written out. Lines are never added together.
+- Progress: the count of iterations without verified progress against its
+  threshold, each window with its signal in words and why it did or did not
+  count; *Work observed, not verified* is never green.
+- Agent calls: one native `details` per call, keyed so that open rows and
+  focus survive updates; a dashed border for calls known only from the
+  history. The newest first by default (the choice is remembered),
+  *Show earlier calls* loads the rest.
+- The page says when it last read the view and that it polls.
+
+Settings → **Execution** follows the other settings forms: one card, one
+*Save changes*, the profile as a segmented control with its limits in a
+table under it (editable cells only for Custom), and a note first that a
+task keeps the policy it was bound to.
+
 The *New task* form shows the preflight under the criteria while they are
 typed: counts by what each one will take, then one line per criterion. It is
 information, never an obstacle: the form says that nothing in it stops the
@@ -238,6 +280,7 @@ motion and a status mark on the avatar, not by a different drawing.
 | Review completed, task done | Task note, dashboard | head / full | two small hops | check, green | The result |
 | Live Activity header | Task, Live Activity tab | head | the motion of the task's verified state | the same mark | Nothing of his own: the lines beside him name the agent and its latest event |
 | Verification Center | Task, Verification tab | head | of the saved gate: hops for a completed task, bob while a verified run works, rest for a gate older than the evidence | check, bolt, clock, pause or alert | Nothing of his own: the sentence beside him says where the task stands and what comes next |
+| Execution Center | Task, Execution tab | head | the motion of the task's verified state; tilt for an unusable record or an integrity problem | bolt, pause, clock, check or alert | Nothing of his own: the sentence beside him says who works or why the task waits |
 | About | About page | full | none | none | Who he is |
 
 Also: the brand mark in the sidebar, the page icon and the boot screen.

@@ -406,7 +406,13 @@ class LegacyTests(unittest.TestCase):
                         for node in ast.walk(function) if isinstance(node, ast.Attribute)
                         and isinstance(node.value, ast.Name) and node.value.id == "execution")
         self.assertEqual(set(users), {"core.py", "continuation.py", "reconciliation.py", "progress.py", "adaptive.py",
-                                      "execreport.py"})
+                                      "execreport.py", "app.py"})
+        # Since Step 14 the dashboard reads the project's `execution` section for Settings (`App._execution_settings`):
+        # the configuration's validation and the profiles' tables, never a task's record and nothing that makes,
+        # admits, sizes, changes or releases an attempt.
+        self.assertLessEqual({name for _, name in users["app.py"]},
+                             {"KEY", "settings_of", "ExecutionSettings", "ExecutionLimits", "PROFILES", "NO_PROGRESS_WINDOWS",
+                              "HARD_LIMITS"})
         # Since Step 13 the execution report reads the records to show them: loading, types, enums, patterns and the
         # read-only views of a step (`call_activity`, `continuation_bound`), nothing that makes, admits, sizes,
         # changes or releases an attempt (`test_execution_report.StructureTests`).

@@ -1756,6 +1756,78 @@ Execution Center page is Step 14.
   new reader with its read-only names. 16 new mutation protections
   (`report:`, 576 in all).
 
+### Adaptive Execution: the Execution Center and execution settings — November 22, 2026
+
+Phase 2.5, Adaptive Agent Execution (the user's Step 14, parts 14A and 14B).
+The dashboard shows the execution report of Step 13; nothing here changes a
+decision of the workflow, a budget, a continuation rule or the acceptance
+gate, and no read starts an agent or writes a record.
+
+- **The Execution tab** of a task (`static/js/views/execution.js`): an
+  overview (Rondo, one sentence saying who is working or why the task
+  waits, the mode, the iteration and phase, and four figures: who works now,
+  the bound policy, the latest progress signal and whether the next agent
+  call fits the budgets), the developer and the reviewer with their last
+  call, integrity problems first (a missing adaptive record says the count
+  is unknown, not zero, and is marked release-blocking), the pause with what
+  PatchRondo established, what remains unknown and whether a Resume would
+  start an agent call, the actions, the budgets of the step and of the task
+  line by line in their own units (never one total), observed usage apart
+  from charges, the progress windows with the count and its threshold, and
+  every agent call. A recorded task's Overview gains an Execution card; a
+  task never recorded keeps the overview it had.
+- **Agent calls**: one row per attempt with its ID, role and provider, what
+  kind of call it was (first call of the step, new call after a pause,
+  automatic continuation as a checkpoint resume or a native resume, request
+  for tests), its lifecycle (a reviewer's request for changes is an answer,
+  never a failure), duration, usage (unknown stays unknown; Codex has no
+  Claude turns), charges with their basis, its effect on the files
+  (activity, not progress), why native resume was not used, and its logs,
+  which open in the Logs tab. Calls known only from the history are marked
+  as such, without charges. Newest or oldest first; earlier calls are loaded
+  through the attempts API in pages, each once.
+- **Real actions only.** Resume opens the usual confirmation after the view
+  is read again, and the backend checks once more; one press submits once.
+  Stop is a button only where the backend offers it; on native Windows the
+  page says why it is not available. The diagnosis and the release of an
+  uncertain attempt are commands to copy, the release only with its
+  warning; there is no button for it. A budget amendment and a change of a
+  task's policy are listed as not available. A Resume of a task whose
+  record has an integrity problem, or one the backend says would start no
+  agent call, is not drawn as the safe primary action, in the tab or in the
+  task's header, and its confirmation shows the problem first.
+- **Updates** come from the dashboard's change events (each saved
+  checkpoint) and, while a run is verified active, a read every 4 seconds;
+  nothing is read while no view shows it or the browser tab is hidden. One
+  request at a time, answers applied in the order asked; a 409 while the
+  state is being replaced, or a lost connection, keeps the last view, says
+  so (about the page, never an agent) and is asked again with a growing
+  delay up to 30 seconds. The page says that it polls; it does not claim to
+  stream.
+- **Settings → Execution** (per project): Adaptive Execution on or off, the
+  profile (Fast, Standard, Deep autonomous, Custom) with the limits of a
+  call, a step and the task shown in their units, a table to set every
+  limit of the custom profile, the adaptive policy, checkpoint resume and
+  the number of iterations without verified progress before a pause. The
+  section is sent whole to `PATCH …/config` and judged by
+  `execution.settings_of` through `validate_config` before anything is
+  written; what it refuses is shown with its reason and nothing is written.
+  The page says that it applies to tasks recorded afterwards: a task keeps
+  the policy and budget it was bound to (its Execution tab says what the
+  project says now). Native session resume has no control while no provider
+  is validated; a value set in `config.json` is kept as written.
+- The words of the attempt outcome `INCOMPLETE_HANDOFF` were missing from
+  the page and are added.
+- Tests: `tests/test_execution_center.py` (14: settings shown, written
+  whole and refused, a bound task kept through a real Resume, the saved
+  states the browser reads read without a call, a lock, a check or a write,
+  every code of the report worded on the page, what the page's script may
+  do), `tests/execution_fixtures.py` (the saved states, built with the
+  records' own API), and the `execution` scenario of `tools/ui_e2e.py`
+  (fourteen scenarios); `test_execution` lists `app.py` as a reader of the
+  configuration's names only. 4 new mutation protections (`center:`, 580 in
+  all).
+
 ### Documentation alignment — October 17, 2026
 
 - Group Phase 1 under 0.3.0 in development, preserving all dated entries,

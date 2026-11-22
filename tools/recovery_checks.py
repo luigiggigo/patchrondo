@@ -1752,6 +1752,22 @@ MUTATIONS = [
              "        if state is None:\n            raise Conflict(\"The task's state.json cannot be read now",
              "        if False:\n            raise Conflict(\"The task's state.json cannot be read now",
              ("test_execution_report.RouteTests",)),
+    # Phase 2.5, Step 14: the project's execution settings are written only through the backend's validation, whole,
+    # never reach a task already bound to a policy, and offer no native resume before a provider is validated.
+    Mutation("center: an execution section reaches config.json without being validated", "app.py",
+             "                candidate[\"execution\"] = copy.deepcopy(section)\n"
+             "            validate_config(copy.deepcopy(candidate), project.home)  # nothing invalid reaches the disk\n",
+             "                candidate[\"execution\"] = copy.deepcopy(section)\n", ("test_execution_center.SettingsTests",)),
+    Mutation("center: an execution section is merged with the one saved before", "app.py",
+             "                candidate[\"execution\"] = copy.deepcopy(section)\n",
+             "                candidate[\"execution\"] = {**(candidate.get(\"execution\") or {}), **copy.deepcopy(section)}\n",
+             ("test_execution_center.SettingsTests",)),
+    Mutation("center: Settings offers native resume while no provider is validated", "app.py",
+             "            \"native_resume_available\": bool(sessions.VALIDATED_PROVIDERS),\n",
+             "            \"native_resume_available\": True,\n", ("test_execution_center.SettingsTests",)),
+    Mutation("center: a project setting reaches a task already bound to a policy", "core.py",
+             "        limits = execution.resolve(execution.governed(cfg, policy), provider, role, settings,\n",
+             "        limits = execution.resolve(cfg, provider, role, settings,\n", ("test_execution_center.SettingsTests",)),
 ]
 
 

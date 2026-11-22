@@ -9,6 +9,7 @@ For installation and requirements, see the [README](../README.md#quick-start).
 - [Preparation and repairs](#preparation-and-repairs)
 - [Criteria and checks](#criteria-and-checks)
 - [Verification Center](#verification-center)
+- [Execution Center](#execution-center)
 - [Agent settings](#agents-models-and-options)
 - [Live activity](#live-activity)
 - [Command line](#command-line)
@@ -37,7 +38,7 @@ the interface, not the runs it started.
 | **Projects** | Add a local Git repository (*Browse…* opens your system's own folder dialog, see [Choosing a folder](#choosing-a-folder); then a check before anything is registered; a folder without Git can get its first commit on request), switch project, rename, configure, or remove it from the list. Removing never deletes the repository, the tasks or the worktrees, and is refused while a task of the project is running, waiting, or has a recorded process that cannot be verified. |
 | **Agents** | One card for the developer and one for the reviewer: who plays the role, a preset, the model and the effort; under *Advanced*, every other option of that CLI. Global preferences, a project's own values or a single task's, with the origin of each value in effect. *Test configuration* checks a card without starting anything. See [Agents: models and options](#agents-models-and-options). |
 | **Tasks** | All tasks of the selected project, or of every project, with filters and search. |
-| **Task** | Header with status, roles and iteration; the workflow *Prepare → Develop → Test → Review → Validate → Repeat / Complete*; then Overview, Criteria and checks (each criterion with who does it, who verifies it, why it is open and its evidence), Live Activity (what the agents are doing, while they do it), Timeline (the steps the engine recorded), Logs, Tests, Review, Files changed, Handoff, Report and Advanced (the raw files). Run, Resume and Stop are here. |
+| **Task** | Header with status, roles and iteration; the workflow *Prepare → Develop → Test → Review → Validate → Repeat / Complete*; then Overview, Criteria and checks (each criterion with who does it, who verifies it, why it is open and its evidence), Live Activity (what the agents are doing, while they do it), Execution (each agent call, budgets, progress and why the task waits, for a task recorded by Adaptive Execution; see [Execution Center](#execution-center)), Timeline (the steps the engine recorded), Logs, Tests, Review, Files changed, Handoff, Report and Advanced (the raw files). Run, Resume and Stop are here. |
 | **New task** | The longer form behind *More options*: project, title, description, acceptance criteria with a preflight of what each one will take, developer and reviewer; under *Advanced*, limits for that task only. *Create and run* asks for confirmation before any agent is called. |
 | **Settings** | Global preferences and, per project: default roles, workflow limits, tests, the Recovery Manager, local retrieval and the raw configuration. Every setting has a one-line explanation. |
 
@@ -341,6 +342,54 @@ signature:** they show that the files agree with the manifest and with each
 other, not that PatchRondo produced them. A bundle of a task that keeps
 changing while it is exported is refused rather than assembled from files
 that were never on disk together; try again when its run pauses. The format is in [architecture section 19](ARCHITECTURE.md#19-verification-center-and-evidence-bundles).
+
+### Execution Center
+
+The **Execution** tab of a task shows how its agent calls ran under
+[Adaptive Execution](#adaptive-execution-limits-and-recorded-calls): who is
+working, whether the task is moving, how much of its budgets is left, why it
+paused and what you can do. It shows; it decides nothing, and looking at it
+never starts an agent or changes the task.
+
+- **At the top**, Rondo and one sentence: which agent is working on which
+  call, or why the task waits. Four figures: who works now, the policy the
+  task is bound to (and what the project says now, if that differs), the
+  latest progress signal, and whether the next agent call fits the budgets.
+  An integrity problem comes first, in red: for example, when the history
+  shows iterations that were assessed and the record of their count is
+  missing, the count is *unknown, not zero*.
+- **The pause**, when there is one: what it means, what PatchRondo
+  established, what remains unknown, and whether a Resume would start an
+  agent call. The message saved with it and its codes are under *Technical
+  details*.
+- **What you can do**: Resume (the usual confirmation, after the task is read
+  again; it uses your plan quota), Stop (only where the dashboard can stop a
+  run; on native Windows press Ctrl+C in the run's terminal), and for an
+  agent call that may still be running, the commands to diagnose it and,
+  after you checked that nothing of it is left, to release it, which you run
+  in a terminal. Changing a task's budget or policy is not available: budgets
+  are frozen with the task. When the task's record has an integrity problem,
+  or a Resume would start no agent call, Resume is not the main button.
+- **Budgets**: each line of the current step and of the task in its own unit
+  (agent calls, Claude turns, time), with what was charged and what is left.
+  A call whose usage the CLI did not report is charged the most it was
+  allowed, and its usage is shown as unknown. Codex has no Claude turns.
+  Tokens are observed only.
+- **Progress**: the iterations in a row verified without verified progress,
+  against the number that pauses the task, and each iteration's signal:
+  verified progress, work observed but not verified (changed files are not
+  proof), no verified progress, a confirmed regression, or unavailable. A
+  review that asks for changes is the workflow working, not a failed call.
+- **Agent calls**: every call with its ID, role, provider, kind (first call
+  of the step, new call after a pause, automatic continuation), how it
+  ended, its duration, usage, charges and logs. Calls of earlier steps are
+  known from the history only and say so. *Show earlier calls* loads the
+  rest of a long task.
+
+The view is read again when the task changes and every few seconds while a
+run works; it is not a live stream. A task that was never recorded says so
+and keeps its Overview as it was. A task of a project that enables Adaptive
+Execution is recorded from its next agent step.
 
 ### Agents: models and options
 
@@ -1115,6 +1164,15 @@ recorded (since November 8, 2026):
   with real providers at the end of Phase 2.5, and no Codex session is
   resumed (`--ephemeral`, and no `--sandbox` in the resume form of the
   observed versions). See [ARCHITECTURE](ARCHITECTURE.md#native-session-resume-step-10).
+- **Settings → Execution** (per project, since November 22, 2026) edits this
+  section: on or off, the profile (Fast, Standard, Deep autonomous, Custom)
+  with its limits, every limit of the custom profile, `adaptive`,
+  `checkpoint_resume` and `no_progress_windows`. The section is saved whole
+  and only once PatchRondo's own validation accepts it; what it refuses is
+  shown with its reason and nothing is written. `native_resume` has no
+  control while no provider is validated for it, and is kept as written.
+  A change applies to tasks recorded afterwards: a task keeps the policy and
+  budget it was bound to at its first recorded step.
 - The section is project-level only: a task cannot override it, and there
   is no global level. It is validated even while `enabled` is `false`, so
   switching it on never makes a configuration unusable. A configuration

@@ -13,11 +13,12 @@ import { CRITERION_STATUS, OUTCOMES, RECOVERY_SOURCES, SEVERITY, TEST_TONE, VERD
 import { activityBadge, badge, busy, button, callout, confirm, copyButton, dialog, iconButton, loadingBlock, menuItem, popover, tabs,
   toast, toastError, toggle } from "../ui.js";
 import { criteriaPanel } from "./criteria.js";
+import { executionCard, executionFeed, executionPanel, executionShown, isExecutionKind } from "./execution.js";
 import { livePanel } from "./live.js";
 import { verificationPanel } from "./verification.js";
 
 const TABS = [
-  ["overview", "Overview", "home"], ["verification", "Verification", "shield"], ["criteria", "Criteria and checks", "tasks"], ["live", "Live Activity", "bolt"], ["activity", "Timeline", "activity"], ["logs", "Logs", "terminal"],
+  ["overview", "Overview", "home"], ["verification", "Verification", "shield"], ["criteria", "Criteria and checks", "tasks"], ["live", "Live Activity", "bolt"], ["execution", "Execution", "gauge"], ["activity", "Timeline", "activity"], ["logs", "Logs", "terminal"],
   ["tests", "Tests", "flask"],
   ["review", "Review", "eye"], ["files", "Files changed", "diff"], ["handoff", "Handoff", "file"], ["report", "Report", "book"],
   ["raw", "Advanced", "code"],
@@ -27,7 +28,8 @@ const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 // --- Run, stop and unlock ------------------------------------------------------------
 
-function runDialog(task, detail) {
+// `warning`: a sentence the confirmation shows first, when what the caller read gives a reason to look before resuming.
+function runDialog(task, detail, { warning = null } = {}) {
   const plan = detail?.state?.recovery;
   const effective = detail?.effective;
   const resume = task.status !== "ready";
@@ -64,6 +66,7 @@ function runDialog(task, detail) {
       }) });
       return {
         body: [
+          warning ? callout({ tone: "danger", iconName: "alert", title: "Read this before resuming", body: warning }) : null,
           // At Validate a run finishes the task or leaves it as it is; an agent is called only for files that changed.
           task.phase === "validate"
             ? h("p", {}, "The code of this task is approved and it waits for its criteria. Resuming completes it when every required criterion is verified, and otherwise changes nothing. ",
@@ -113,7 +116,10 @@ async function unlockRun(task) {
   } catch (error) { toastError(error, "Not resumed: "); }
 }
 
-function actions(task, detail) {
+// `outlook`: the execution report of a recorded task, when the page has read it. A Resume the backend says would start
+// no agent call now, or one of a task whose record has an integrity problem, stays available but is not drawn as the
+// safe primary action; the confirmation then shows the problem first.
+function actions(task, detail, outlook = null) {
   const runtime = task.runtime;
   const items = [];
   if (runtime.can_stop) items.push(button(runtime.activity === "waiting_retry" ? "Stop waiting" : "Stop", { iconName: "stop", onClick: () => stopRun(task) }));
@@ -124,7 +130,12 @@ function actions(task, detail) {
   else if (runtime.can_start) {
     const once = runtime.waiting_process || runtime.waiting_unverified;
     const label = once ? "Run now" : task.status === "ready" ? "Run" : "Resume";
-    items.push(button(label, { variant: once ? "" : "primary", iconName: "play", onClick: () => runDialog(task, detail) }));
+    const resume = outlook && task.status === "paused" ? (outlook.actions || []).find((action) => action.kind === "resume") : null;
+    const idle = Boolean(resume && !resume.available);
+    const integrity = outlook?.integrity?.status === "error" ? outlook.integrity.issues?.[0]?.message || "The execution record has an integrity problem." : null;
+    items.push(button(label, { variant: once || idle || integrity ? "" : "primary", iconName: "play",
+      tip: idle ? `${resume.why}: the Execution tab says why` : integrity ? "The execution record has an integrity problem: read the Execution tab first" : undefined,
+      onClick: () => runDialog(task, detail, { warning: integrity }) }));
   }
   const more = iconButton("dots", "More actions", () => popover(more, (close) => [
     menuItem("Copy task ID", { iconName: "copy", onClick: () => { close(); navigator.clipboard?.writeText(task.id).then(() => toast("Task ID copied")); } }),
@@ -364,9 +375,16 @@ function recoveryCard(task, plan) {
       h("p", { class: "faint" }, "A saved plan is not a running service: retries happen only while a PatchRondo run process is alive.")));
 }
 
-function overviewPanel() {
+function overviewPanel(feed) {
   const el = h("div", { class: "task-overview" });
-  return { el, update(detail, task) {
+  // The Execution Center's card, for a task that has (or should have) an execution record; a task never recorded keeps its overview.
+  const execution = executionCard(feed);
+  let showing = false, visible = false;
+  const follow = () => { if (showing && visible) execution.show(); else execution.hide(); };
+  return { el, show() { visible = true; follow(); }, hide() { visible = false; follow(); }, update(detail, task) {
+    showing = executionShown(detail);
+    follow();
+    if (showing) execution.update(detail, task);
     const data = detail.state;
     const error = errorOf(data);
     const review = data.review, tests = data.tests || [];
@@ -392,7 +410,7 @@ function overviewPanel() {
     // `stamp` changes with every fetched detail: timestamps in the state only have one-second resolution.
     const frozen = Object.values(detail.agents?.roles || {}).map((item) => (item.frozen ? ago(item.frozen.frozen_at) : ""));
     memo(el, [detail.stamp, task.runtime, detail.effective, detail.worktree_exists, ago(data.recovery?.resume_at), state.providers?.providers, frozen,
-      detail.acceptance?.summary, detail.acceptance?.outcome], () => [
+      detail.acceptance?.summary, detail.acceptance?.outcome, showing], () => [
       h("div", { class: "stack" },
         task.runtime.activity === "stale_lock" && !task.runtime.can_unlock ? callout({ tone: "danger", iconName: "lock", title: "The lock has to be removed by hand on native Windows",
           body: ["PatchRondo found no live process for this lock, but on native Windows the engine cannot confirm that for the agent's child processes. After checking that no claude, codex or test process is still running, delete ",
@@ -411,7 +429,7 @@ function overviewPanel() {
         detail.config_error ? callout({ tone: "danger", iconName: "alert", title: "The project configuration cannot be used", body: detail.config_error }) : null,
         task.status !== "done" && task.status !== "blocked" ? agentNotes(task, detail) : null,
         recoveryCard({ ...task, last_error: data.last_error }, data.recovery),
-        h("div", { class: "grid c3" },
+        h("div", { class: `grid ${showing ? "c4" : "c3"}` },
           h("a", { class: `card pad summary-card tone-${outcome?.tone || "neutral"}`, href: href("tasks", task.project, task.id, "criteria") },
             h("div", { class: "stat-top" }, h("span", { class: "stat-icon" }, icon("tasks")), h("span", { class: "stat-label" }, "Criteria")),
             h("div", { class: "summary-value" }, counts ? `${counts.required_verified} of ${counts.required} verified` : "Not tracked"),
@@ -423,7 +441,8 @@ function overviewPanel() {
           h("a", { class: `card pad summary-card tone-${!tests.length ? "neutral" : tests.every((t) => t.status === "skipped") ? "neutral" : passed === tests.length ? "ok" : "danger"}`, href: href("tasks", task.project, task.id, "tests") },
             h("div", { class: "stat-top" }, h("span", { class: "stat-icon" }, icon("flask")), h("span", { class: "stat-label" }, "Tests")),
             h("div", { class: "summary-value" }, !tests.length ? "Not run yet" : tests.every((t) => t.status === "skipped") ? "Disabled" : `${passed} of ${tests.length} passed`),
-            h("div", { class: "stat-hint" }, detail.effective?.tests_enabled ? plural(detail.effective.test_commands.length, "command") + " configured" : "Disabled for this project"))),
+            h("div", { class: "stat-hint" }, detail.effective?.tests_enabled ? plural(detail.effective.test_commands.length, "command") + " configured" : "Disabled for this project")),
+          showing ? execution.el : null),
         h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Task")),
           h("div", { class: "card-body" }, detail.documents.task ? markdown(detail.documents.task) : h("p", { class: "muted" }, "The task description is missing.")))),
       h("aside", { class: "card pad facts" }, h("h2", {}, "Details"),
@@ -780,6 +799,11 @@ export default function mount(root, route, ctx) {
   let stamps = 0;
   let visible = null; // the panel on screen; one that streams is told when it is shown and hidden
   const panels = new Map();
+  let feed = null; // one poller of the execution report for the page, shared by the header, the Overview card and the Execution tab
+  const executionOf = () => (feed ||= executionFeed(projectId, taskId));
+  let following = false, drawing = false;
+  // The header follows the execution report of a recorded task, through the same poller; drawn after the change, never inside a draw.
+  const redraw = () => { if (!drawing) { drawing = true; queueMicrotask(() => { drawing = false; if (!destroyed) render(); }); } };
   const el = {
     head: h("div", { class: "task-head" }),
     flow: h("div", {}),
@@ -794,11 +818,19 @@ export default function mount(root, route, ctx) {
   function panelFor(key) {
     if (!panels.has(key)) {
       panels.set(key, {
-        overview: overviewPanel, criteria: () => criteriaPanel(projectId, taskId, { openLog }), live: () => livePanel(projectId, taskId),
+        overview: () => overviewPanel(executionOf()), criteria: () => criteriaPanel(projectId, taskId, { openLog }), live: () => livePanel(projectId, taskId),
         verification: () => verificationPanel(projectId, taskId, { openLog, goTab: selectTab, run: () => {
           // The same confirmation as the Run button: it says what will be called and that it uses plan quota.
           const task = getTask(projectId, taskId) || detail?.summary;
           if (task && detail) runDialog(task, detail);
+        } }),
+        execution: () => executionPanel(executionOf(), { openLog, stop: () => {
+          const task = getTask(projectId, taskId) || detail?.summary;
+          return task ? stopRun(task) : undefined;
+        }, run: (options) => {
+          // The same confirmation as the Run button, with what the Execution Center read that should be looked at first.
+          const task = getTask(projectId, taskId) || detail?.summary;
+          if (task && detail) runDialog(task, detail, options);
         } }),
         activity: activityPanel, logs: () => logsPanel(projectId, taskId), tests: testsPanel, review: reviewPanel,
         files: () => filesPanel(projectId, taskId),
@@ -880,14 +912,17 @@ export default function mount(root, route, ctx) {
     }
     ctx.setTitle([{ label: "Tasks", href: href("tasks") }, { label: project?.name || "Project", href: href("projects") }, { label: task.title || task.id }]);
     const meta = activityOf(task);
-    memo(el.head, [task.title, task.runtime, task.status, task.developer, task.reviewer, task.agents, project?.name, state.about?.platform, Boolean(detail)], () => [
+    if (detail && !following && executionShown(detail)) { following = true; executionOf().attach(redraw); }
+    const outlook = following && feed?.view?.task?.id === taskId ? feed.view : null;
+    const careful = outlook ? [(outlook.actions || []).find((action) => action.kind === "resume")?.available, outlook.integrity?.status] : null;
+    memo(el.head, [task.title, task.runtime, task.status, task.developer, task.reviewer, task.agents, project?.name, state.about?.platform, Boolean(detail), careful], () => [
       h("div", { class: "grow" },
         h("div", { class: "row wrap task-eyebrow" }, activityBadge(task),
           h("a", { class: "chip", href: href("projects"), "data-tip": "Project" }, icon("folder", "sm"), project?.name || "Unknown project"),
           h("span", { class: "chip mono", "data-tip": "Task ID" }, task.id)),
         h("h1", { class: "break" }, task.title || task.id),
         agentRoles(task)),
-      h("div", { class: "page-actions" }, actions(task, detail)),
+      h("div", { class: "page-actions" }, actions(task, detail, outlook)),
     ]);
     el.head.dataset.tone = meta.tone;
     memo(el.flow, [task.phase, task.status, task.runtime.activity, task.iteration, task.max_iterations, task.environment, task.error_kind,
@@ -902,7 +937,8 @@ export default function mount(root, route, ctx) {
     tabList.update(TABS.map(([key, label, iconName]) => ({ key, label, icon: iconName, count: counts[key],
       alert: (key === "review" && task.verdict && task.verdict !== "APPROVED")
         || (key === "criteria" && task.acceptance?.code === "APPROVED")
-        || (key === "verification" && task.acceptance?.code === "APPROVED" && task.status !== "done") })), tab);
+        || (key === "verification" && task.acceptance?.code === "APPROVED" && task.status !== "done")
+        || (key === "execution" && task.status === "paused" && isExecutionKind(task.error_kind)) })), tab);
     showPanel();
   }
 
@@ -917,6 +953,6 @@ export default function mount(root, route, ctx) {
   return {
     update, tick: render,
     route(next) { const wanted = TABS.some(([key]) => key === next.tab) ? next.tab : "overview"; if (wanted !== tab) { tab = wanted; tabList.update(undefined, tab); showPanel(); } },
-    destroy() { destroyed = true; for (const panel of panels.values()) panel.destroy?.(); },
+    destroy() { destroyed = true; visible?.hide?.(); if (following) feed?.detach(redraw); for (const panel of panels.values()) panel.destroy?.(); feed?.destroy(); },
   };
 }
