@@ -16,7 +16,8 @@ guided repair of a preparation problem; choosing the model and the options of
 each role on the Agents page and starting a task that really runs with them;
 the criteria of a task from the preflight of the form to its evidence: a task
 whose code is approved waits instead of going back to the developer, and the
-user's decisions and checks complete it without another agent call.
+user's decisions and checks complete it without another agent call; Stop
+pressed on the page ends a real run's agent and everything it started.
 
     python tools/ui_e2e.py
     python tools/ui_e2e.py --only wizard --screenshots .test-tmp/shots
@@ -47,7 +48,7 @@ sys.path.insert(0, str(SOURCE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import browser  # noqa: E402
-from patchrondo import activity, bundle, doctor, environment, history, picker, runfiles  # noqa: E402
+from patchrondo import activity, bundle, doctor, environment, history, picker, procinfo, runfiles  # noqa: E402
 from patchrondo.commands import join_command  # noqa: E402
 from patchrondo.core import config, create_task, initialize  # noqa: E402
 from patchrondo.process import Result as browser_result  # noqa: E402
@@ -55,7 +56,7 @@ from patchrondo.storage import read_json, save_json  # noqa: E402
 from patchrondo.ui import DashboardServer  # noqa: E402
 
 SCENARIOS = ("wizard", "run", "live", "restart", "reconnect", "recovery", "projects", "legacy", "quality", "start", "agents", "criteria",
-             "verification", "execution")
+             "verification", "execution", "stop")
 TEST_CODE = "from pathlib import Path; assert Path('feature.txt').read_text() == 'good'"
 
 # Receives the provider name explicitly; it never searches PATH. Asked to stream, it prints its
@@ -92,6 +93,10 @@ def message(text, item):
 
 seconds = control.get("review_seconds" if reviewer else "develop_seconds", 0)
 count = max(1, control.get("messages", 3))
+if control.get("family") and not reviewer:
+    # A developer with a child that has a heartbeat grandchild, all working until the call ends (the `stop` scenario).
+    import subprocess
+    subprocess.Popen([sys.executable, str(root / "family.py"), "parent", str(root / "tree")])
 if live:
     say({"type": "system", "subtype": "init", "model": "synthetic"} if provider == "claude" else {"type": "thread.started", "thread_id": "synthetic"})
     for number in range(count):
@@ -169,6 +174,22 @@ with patch.dict(os.environ, {"PATH": free}), patch("patchrondo.providers.execute
     raise SystemExit(main(sys.argv[3:]))
 '''
 
+# Process trees: every heartbeat writes a file every 50 ms and its PID to `beat.pid`, so a stopped tree is one whose
+# heartbeat stops and the scenario can end whatever is left.
+FAMILY = r'''import os, pathlib, subprocess, sys, time
+mode, folder = sys.argv[1], pathlib.Path(sys.argv[2])
+folder.mkdir(parents=True, exist_ok=True)
+if mode == "beat":
+    (folder / "beat.pid").write_text(str(os.getpid()))
+    end = time.time() + 300
+    while time.time() < end:
+        (folder / "beat").write_text(repr(time.monotonic()))
+        time.sleep(0.05)
+elif mode == "parent":
+    subprocess.Popen([sys.executable, __file__, "beat", str(folder)])
+    time.sleep(300)
+'''
+
 PROVIDERS = {name: {"name": name, "label": spec["label"], "installed": True, "path": f"/synthetic/bin/{name}",
                     "version": "0.0.0 (synthetic)", "authenticated": True, "auth_method": "claude.ai" if name == "claude" else None,
                     "warning": None, "hint": None, "login_command": spec["login"], "docs": spec["docs"]}
@@ -207,6 +228,7 @@ class Env:
         self.fixture = self.root / "fixture"
         self.fixture.mkdir()
         (self.fixture / "synthetic.py").write_text(SYNTHETIC_CLI, encoding="utf-8", newline="\n")
+        (self.fixture / "family.py").write_text(FAMILY, encoding="utf-8", newline="\n")
         self.control(mode="ok")
         self.server: DashboardServer | None = None
         self.thread: threading.Thread | None = None
@@ -588,15 +610,11 @@ def scenario_recovery(env: Env) -> None:
     duplicate = env.api("POST", f"/api/projects/{project_id}/tasks/{waiting}/run", {"auto_resume": True})
     env.check("a second automatic run is refused while one waits", duplicate[0] == 409, str(duplicate))
 
-    # (3) The same plan with no process: nothing will retry.
-    if os.name == "posix":
-        page.click(text="Stop waiting")
-        page.wait("Boolean(q('.dialog'))", 5, "the stop confirmation")
-        page.js("q('.dialog .btn.danger').click()")
-    else:
-        env.check("stopping is offered as unavailable on native Windows", page.js("byText('Stop', '.task-head button').disabled === true"))
-        for child in env.server.app.children.get((project_id, waiting), []):
-            child.kill()  # stands in for closing the terminal of the waiting run
+    # (3) The same plan with no process: nothing will retry. POSIX signals the waiting run; native Windows asks it through
+    # its stop channel (Step 15B.2): it runs no call while it waits, so it can be stopped whether its task is recorded or not.
+    page.click(text="Stop waiting")
+    page.wait("Boolean(q('.dialog'))", 5, "the stop confirmation")
+    page.js("q('.dialog .btn.danger').click()")
     env.expect("with no process the page says nothing is waiting", "q('.task-head').innerText.includes('nothing waiting') && q('.task-overview').innerText.includes('no process is waiting')", 45)
     after = read_json(path / "state.json")
     env.check("the plan is kept unchanged when the waiting process ends", after["recovery"] == plan and after["status"] == "paused")
@@ -609,7 +627,10 @@ def scenario_recovery(env: Env) -> None:
     env.expect("a waiting process that cannot be verified is shown as unverified, not as waiting",
                "q('.task-head').innerText.includes('Retry planned · unverified') && !q('.task-head').innerText.includes('Waiting to retry')"
                " && q('.task-overview').innerText.includes('A recorded process cannot be verified')", 10)
-    env.check("the page names the file a person has to settle", f"attached/{os.getpid()}.json" in page.js("q('.task-overview').innerText"))
+    shown = page.js("q('.task-overview').innerText")
+    # Step 15B.3: the folder of the marker, never its process number (the file in it names the process).
+    env.check("the page names where the file a person has to settle is, without its process number",
+              f"tasks/{waiting}/attached" in shown and f"{os.getpid()}.json" not in shown and "PID" not in shown)
     env.check("only a run without automatic recovery is offered", page.js("Boolean(byText('Run now', '.task-head button')) && !byText('Resume', '.task-head button')"))
     refused = env.api("POST", f"/api/projects/{project_id}/tasks/{waiting}/run", {"auto_resume": True})
     env.check("a second automatic run is refused beside a process that cannot be verified", refused[0] == 409, str(refused))
@@ -2055,20 +2076,9 @@ def scenario_execution(env: Env) -> None:
     env.api("POST", f"/api/projects/{project['id']}/tasks/{run_id}/run", {})
     env.expect("the developer is shown working, with its call", f"{overview}.includes('Claude is working as the developer: call CX-0001') "
                "&& q('.ec-attempt[data-attempt=\"CX-0001\"]').innerText.includes('Running')", 20)
-    env.check("while it runs on native Windows, Stop is explained instead of offered" if os.name == "nt" else "while it runs, Stop is offered",
-              page.js("Boolean(q('.ec-no-stop')) && q('.ec-no-stop').innerText.includes('Ctrl+C') && !q('[data-action=stop]')") if os.name == "nt"
-              else page.js("Boolean(q('[data-action=stop]'))"))
+    # Step 15B.2: a supervised call of a recorded run can be stopped on native Windows too (the `stop` scenario does it).
+    env.expect("while it runs, Stop is offered", "Boolean(q('.ec-actions [data-action=stop]'))", 10)
     env.shot("execution-developer")
-    if os.name == "nt":
-        # The page shows Stop wherever the backend offers it (as it does on POSIX); this backend still refuses.
-        page.js("(window.__ec.stop = true, true)")
-        page.js("(q('[data-action=refresh]').click(), true)")
-        env.expect("a stop the backend offers is a button", "Boolean(q('[data-action=stop]'))", 10)
-        page.js("(q('[data-action=stop]').click(), true)")
-        page.wait("Boolean(q('.dialog'))", 5, "the stop confirmation")
-        page.js("(q('.dialog .btn.danger').click(), true)")
-        env.expect("and the backend's refusal is reported as it gave it", "q('#toasts').innerText.includes('not available on native Windows')", 10)
-        page.js("(window.__ec.stop = false, true)")
     env.expect("then the reviewer, with a call of its own", f"{overview}.includes('Codex is working as the reviewer') "
                "&& qa('.ec-attempt').length === 2", 30)
     env.shot("execution-reviewer")
@@ -2346,7 +2356,7 @@ def scenario_execution(env: Env) -> None:
     env.check("on a phone-sized window the Execution settings stay on the screen", not wide, str(wide))
     page.viewport(1440, 900)
 
-    # The refusals provoked above (a stop on native Windows, a run without its worktree, an inconsistent configuration)
+    # The refusals provoked above (a run without its worktree, an inconsistent configuration)
     # are logged by the browser; nothing else may be.
     problems = [item for item in page.take_problems() if not ("409 (Conflict)" in item and (item.endswith("/stop") or item.endswith("/run")))
                 and not ("400 (Bad Request)" in item and item.endswith("/config"))]
@@ -2354,10 +2364,176 @@ def scenario_execution(env: Env) -> None:
     env.stop()
 
 
+def _beating(folder: Path, seconds: float = 0.6) -> bool:
+    """Whether the heartbeat in `folder` still beats: its file changes within `seconds`."""
+    try:
+        before = (folder / "beat").stat().st_mtime_ns
+    except FileNotFoundError:
+        return False
+    time.sleep(seconds)
+    return (folder / "beat").stat().st_mtime_ns != before
+
+
+def _until(condition, timeout: float = 30) -> bool:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _end_beats(*folders: Path) -> None:
+    """Never leave a heartbeat behind, whatever the scenario showed."""
+    for folder in folders:
+        for file in folder.rglob("beat.pid") if folder.exists() else []:
+            try:
+                pid = int(file.read_text())
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, check=False)
+                else:
+                    os.kill(pid, 9)
+            except (OSError, ValueError):
+                pass
+
+
+def scenario_stop(env: Env) -> None:
+    """Step 15B.2: Stop pressed on the page ends a real run's agent, its child and its heartbeat grandchild; an unrelated
+    heartbeat goes on. The page names the run it shows, so a page left from one run cannot stop the next one."""
+    page = env.page
+    env.start()
+    env.open()
+    page.take_problems()
+    status, project = env.api("POST", "/api/projects", {"path": str(make_repo(env.root / "stopping")), "name": "stopping"})
+    file = Path(project["home"]) / "config.json"
+    saved = read_json(file)
+    saved["execution"] = {"enabled": True, "profile": "standard"}  # recorded, so its agent calls are supervised
+    save_json(file, saved)
+    env.api("PATCH", "/api/settings", {"selected_project": project["id"], "onboarding_completed": True})
+    status, made = env.api("POST", f"/api/projects/{project['id']}/tasks", {
+        "title": "Stopped from the page", "description": "Create feature.txt containing the word good.",
+        "developer": "claude", "reviewer": "codex"})
+    task_id, path = made["id"], Path(project["home"]) / "tasks" / made["id"]
+    base = f"/api/projects/{project['id']}/tasks/{task_id}"
+    tree, other = env.fixture / "tree", env.root / "unrelated"
+    stop_button = "byText('Stop', '.task-head button')"
+    unrelated = subprocess.Popen([sys.executable, str(env.fixture / "family.py"), "beat", str(other)])
+    developers = lambda: sum(1 for call in env.calls() if call["role"] == "developer")  # noqa: E731
+    try:
+        _until(lambda: (other / "beat").exists())
+        env.control(mode="ok", family=True, develop_seconds=300, messages=3)
+        before = developers()
+        env.go(f"tasks/{project['id']}/{task_id}")
+        env.run_task(recovery=False)
+        env.check("the agent works with a child and a heartbeat grandchild", _until(lambda: (tree / "beat").exists(), 60)
+                  and _beating(tree))
+        env.expect("Stop is offered for the supervised run", f"Boolean({stop_button}) && !{stop_button}.disabled", 30)
+        shown = env.api("GET", base)[1]["summary"]["runtime"]["stop"]
+        first_run = shown["run_id"]
+        env.check("the page reads the run's ID and nothing about its processes",
+                  bool(first_run) and shown["via"] == "control" and '"pid"' not in json.dumps(shown), json.dumps(shown))
+
+        # The keyboard opens the confirmation; cancelling it changes nothing.
+        page.js(f"({stop_button}.focus(), true)")
+        env.check("Stop takes the keyboard focus", page.js(f"document.activeElement === {stop_button}"))
+        # Enter as a keyboard sends it to a focused button (with its character, which activates the button).
+        enter = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+        page.call("Input.dispatchKeyEvent", {"type": "keyDown", "text": "\r", **enter})
+        page.call("Input.dispatchKeyEvent", {"type": "keyUp", **enter})
+        page.wait("Boolean(q('.dialog'))", 5, "the stop confirmation from the keyboard")
+        env.check("the confirmation says what a stop does here", "no other call starts" in page.js("q('.dialog').innerText"))
+        env.shot("stop-confirm")
+        page.press("Escape")
+        env.expect("Escape closes it", "!q('.dialog')", 5)
+        env.check("and the run goes on", _beating(tree))
+        # Two presses at once open one confirmation.
+        page.js(f"((button) => {{ button.click(); button.click(); return true; }})({stop_button})")
+        page.wait("Boolean(q('.dialog'))", 5, "the stop confirmation")
+        env.check("a double press opens one confirmation", page.js("qa('.dialog').length") == 1)
+        page.js("(q('.dialog .btn.danger').click(), true)")
+        # A run that answers and ends within one poll of the dashboard (50 ms) is already shown stopped: either toast
+        # is right, and "Stopped" only ever comes from the run's own final answer (seen on November 25, 2026).
+        env.expect("the page says the stop was requested", "q('#toasts').innerText.includes('Stop requested') "
+                   "|| q('#toasts').innerText.includes('Stopped: the run')", 10)
+        request = path / "control" / f"stop-{first_run}.json"
+        written = request.read_bytes() if request.exists() else b""
+        again = env.api("POST", f"{base}/stop", {"run_id": first_run})
+        env.check("asking again changes nothing", again[0] in (200, 202) and request.read_bytes() == written and written, str(again))
+        paused = env.wait_state(path, lambda s: s["status"] == "paused", 30)
+        env.check("the task paused as interrupted, stopped from the dashboard",
+                  paused["last_error"]["kind"] == "interrupted" and paused["last_error"].get("stop", {}).get("reason") == "dashboard_stop",
+                  json.dumps(paused["last_error"]))
+        env.check("the agent's whole tree stopped", _until(lambda: not _beating(tree, 0.3), 15))
+        env.check("an unrelated process goes on", unrelated.poll() is None and _beating(other))
+        attempt = paused["execution"]["step"]["attempts"][-1]
+        env.check("its call is recorded as stopped with everything it started",
+                  (attempt["outcome"], attempt["termination"]) == ("INTERRUPTED", "stopped"), json.dumps(attempt))
+        env.check("no other agent call was started", developers() - before == 1)
+        env.go(f"tasks/{project['id']}/{task_id}/execution")
+        env.expect("the Execution Center says the run stopped", "Boolean(q('.ec-stop[data-stop=STOPPED]')) "
+                   "&& q('.ec-stop').innerText.includes('Stopped')", 20)
+        env.check("its codes wait in the details", page.js("!q('.ec-stop details').open && q('.ec-stop details').textContent.includes('STOPPED')"))
+        env.shot("stop-stopped")
+
+        # Step 15B.3: between the release of the lock and its own end a run is shown ending, never starting, and offers
+        # no Stop; the page names no process. A marker of a live process stands in for that run, as the run writes it.
+        marker = path / "attached" / f"{unrelated.pid}.json"
+        save_json(marker, {"pid": unrelated.pid, "start": procinfo.identity(unrelated.pid), "since": "x",
+                           "auto_resume": False, "run_id": first_run, "lock": "released"})
+        env.go(f"tasks/{project['id']}/{task_id}")
+        env.expect("a run that released the lock is shown ending, not starting",
+                   "q('.task-head').innerText.includes('Run ending') && !q('.task-head').innerText.includes('Starting')", 10)
+        env.check("an ending run offers no Stop", page.js(f"!{stop_button} || {stop_button}.disabled"))
+        shown = env.api("GET", base)[1]["summary"]["runtime"]
+        env.check("the backend says it is ending, and names no process",
+                  shown["activity"] == "exiting" and not shown["can_start"] and '"pid"' not in json.dumps(shown),
+                  json.dumps(shown)[:400])
+        env.check("the page shows no process number", "PID" not in page.js("document.body.innerText"))
+        env.shot("stop-ending")
+        marker.unlink()
+        env.expect("once it has ended the task is shown paused", "q('.task-head').innerText.includes('Paused')", 15)
+
+        # A Resume is a new run with a new ID: a page still naming the first one cannot stop it.
+        _end_beats(tree)
+        shutil.rmtree(tree, ignore_errors=True)
+        env.go(f"tasks/{project['id']}/{task_id}")
+        env.run_task(recovery=False)
+        env.check("the resumed run works", _until(lambda: (tree / "beat").exists(), 60) and _beating(tree))
+        env.expect("the resumed run can be stopped too", f"Boolean({stop_button}) && !{stop_button}.disabled", 30)
+        stale = env.api("POST", f"{base}/stop", {"run_id": first_run})
+        env.check("a page left from the earlier run cannot stop this one",
+                  stale[0] == 409 and (stale[1] or {}).get("reason") == "stale_run", str(stale))
+        env.check("and the resumed run goes on", _beating(tree))
+        # On a phone-sized window Stop stays on the screen and works with a tap.
+        page.viewport(390, 844)
+        time.sleep(0.4)
+        env.check("on a phone-sized window Stop stays on the screen", page.js(
+            f"(() => {{ const r = {stop_button}.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth + 1; }})()"))
+        page.js(f"({stop_button}.click(), true)")
+        page.wait("Boolean(q('.dialog'))", 5, "the stop confirmation on a phone")
+        page.js("(q('.dialog .btn.danger').click(), true)")
+        env.shot("stop-phone")
+        resumed = env.wait_state(path, lambda s: s["status"] == "paused" and len(s["execution"]["step"]["attempts"]) == 2, 30)
+        page.viewport(1440, 900)
+        env.check("the resumed run's tree stopped", _until(lambda: not _beating(tree, 0.3), 15))
+        env.check("and its call is recorded as stopped", resumed["execution"]["step"]["attempts"][-1]["termination"] == "stopped")
+        env.check("the unrelated process still goes on", _beating(other))
+        env.check("one agent call per run, none after a stop", developers() - before == 2)
+        env.clean_console("stop", allow=("409 (Conflict)",))  # the stale request above
+    finally:
+        unrelated.kill()
+        unrelated.wait(10)
+        _end_beats(tree, other)
+        env.control(family=False, develop_seconds=0.6)
+        if env.server is not None:
+            env.stop()
+
+
 SCENARIO_FUNCTIONS = {"wizard": scenario_wizard, "run": scenario_run, "live": scenario_live, "restart": scenario_restart, "reconnect": scenario_reconnect,
                       "recovery": scenario_recovery, "projects": scenario_projects, "legacy": scenario_legacy, "quality": scenario_quality,
                       "start": scenario_start, "agents": scenario_agents, "criteria": scenario_criteria,
-                      "verification": scenario_verification, "execution": scenario_execution}
+                      "verification": scenario_verification, "execution": scenario_execution,
+                      "stop": scenario_stop}
 
 
 def main(argv: list[str] | None = None) -> int:

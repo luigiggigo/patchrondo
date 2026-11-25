@@ -10,7 +10,7 @@ from patchrondo.core import initialize, create_task, run_task, parse_review, con
 from patchrondo.providers import AgentReply, AgentFailure
 from patchrondo.storage import read_json, save_json
 
-from support import copied, initial_repo, outcomes
+from support import copied, initial_repo, outcomes, stale_lock
 
 
 class FakeProvider:
@@ -358,7 +358,7 @@ class WorkflowTests(unittest.TestCase):
         import os
         task_id, _ = self._task()
         path = self.home / "tasks" / task_id
-        save_json(path / ".run.lock", {"pid": -1})
+        save_json(path / ".run.lock", stale_lock())
         runs = private_dir(path / "runs" / "iteration-001")
         save_json(runs / "developer.active-process.json", {"pid": os.getpid()})
         with self.assertRaisesRegex(RuntimeError, "still active"):
@@ -370,7 +370,7 @@ class WorkflowTests(unittest.TestCase):
         import os
         task_id, _ = self._task()
         path = self.home / "tasks" / task_id
-        save_json(path / ".run.lock", {"pid": -1})
+        save_json(path / ".run.lock", stale_lock())
         private_dir(path / "runs" / "iteration-001")
         # A request for tests runs the developer from a folder of its own (core._draft_folder).
         save_json(private_dir(path / "runs" / "iteration-001" / "test-draft-01") / "developer.active-process.json",

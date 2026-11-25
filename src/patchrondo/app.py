@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import __version__, acceptance as criteria, activity, agents, bundle, doctor, environment, evidence, provenance, providers, rag
-from . import execreport, execution, firstcommit, picker, recovery, repair, runfiles, runinfo, sessions, streams, verification
+from . import control, execreport, execution, firstcommit, picker, recovery, repair, runfiles, runinfo, sessions, streams, verification
 from .commands import join_command, split_command
 from .core import (DRAFT_FOLDER, TASK_OVERRIDES, VALID_AGENTS, WORKFLOW_LIMITS, AcceptanceRefused, attach_evidence, config,
                    create_task, decide_authorization, effective_config, gate_currency, preflight, recheck_acceptance,
@@ -92,11 +92,39 @@ class Conflict(Exception):
     """The requested action does not fit the current state."""
 
 
+class StopRefused(Conflict):
+    """A stop that was not requested, or that the run refused (Step 15B.2): `reason` is a code of `control.WHY`."""
+
+    def __init__(self, reason: str):
+        super().__init__(control.WHY.get(reason, "The stop was refused"))
+        self.reason = reason
+
+
 def _unverified(path: Path, runtime: dict) -> str:
-    """What a person has to check before an unverifiable process stops counting as attached."""
-    files = ", ".join(str(path / runinfo.MARKERS / f"{pid}.json") for pid in runtime["unverified"])
-    return (f"PID {', '.join(str(pid) for pid in runtime['unverified'])}: stop it if it is a PatchRondo run; "
-            f"if it is not, or it is gone, delete {files}")
+    """What a person has to check before an unverifiable process stops counting as attached (no process number here:
+    each marker file in the folder named holds its own)."""
+    count = runtime["unverified"]
+    return (f"{count} recorded process{'es' if count != 1 else ''}: stop it if it is a PatchRondo run; if it is not, "
+            f"or it is gone, delete its marker file in {path / runinfo.MARKERS}")
+
+
+# Details of saved events that name a process number (before Step 15B.3): kept in `state.json`, never sent to the page.
+PRIVATE_EVENT_DETAILS = frozenset({"supervisor_pid"})
+
+
+def _public_event(entry):
+    """An event as the page gets it: without the process numbers older versions saved in some."""
+    if not isinstance(entry, dict) or not PRIVATE_EVENT_DETAILS & entry.keys():
+        return entry
+    return {key: value for key, value in entry.items() if key not in PRIVATE_EVENT_DETAILS}
+
+
+def _public_state(state: dict) -> dict:
+    """A copy of a task's state for the page, its events through `_public_event`; `state.json` keeps what it saved."""
+    history = state.get("history")
+    if not isinstance(history, list) or all(_public_event(entry) is entry for entry in history):
+        return state
+    return {**state, "history": [_public_event(entry) for entry in history]}
 
 
 def _text(path: Path, tail: bool = False) -> str | None:
@@ -401,7 +429,7 @@ class App:
         release = platform.release().lower()
         return {"system": platform.system(), "posix": os.name == "posix",
                 "wsl": "microsoft" in release or "wsl" in release,
-                "stop_supported": os.name == "posix", "unlock_supported": os.name == "posix",
+                "stop_supported": os.name == "posix" or control.enabled(), "unlock_supported": os.name == "posix",
                 "python": platform.python_version()}
 
     def _state(self, file: Path) -> dict | None:
@@ -1054,7 +1082,7 @@ class App:
         item["tests"] = [test.get("status") for test in tests if isinstance(test, dict)] if isinstance(tests, list) else []
         history = state.get("history")
         item["events"] = len(history) if isinstance(history, list) else 0
-        item["recent"] = [event for event in history[-3:] if isinstance(event, dict)] if isinstance(history, list) else []
+        item["recent"] = [_public_event(event) for event in history[-3:] if isinstance(event, dict)]             if isinstance(history, list) else []
         item["max_iterations"] = None
         if cfg:
             try:
@@ -1248,7 +1276,7 @@ class App:
             except ValueError as exc:
                 config_error = str(exc)
         worktree = state.get("worktree")
-        return {"project": project.id, "state": state, "agents": self._task_agents(state, cfg),
+        return {"project": project.id, "state": _public_state(state), "agents": self._task_agents(state, cfg),
                 "acceptance": self._criteria(path, state),
                 "summary": self.task_summary(project, path, state, cfg),
                 "effective": effective, "config_error": config_error,
@@ -1919,12 +1947,19 @@ class App:
                     raise Conflict("The task lock is present: a run is active, or it ended abruptly"
                                    if runtime["activity"] != "running" else "Task is already running")
                 if not runtime["can_unlock"]:
+                    if os.name != "posix" and runtime["activity"] == "stale_lock":
+                        # Step 15B.3: the dashboard offers no unlock on native Windows; the CLI checks and explains.
+                        raise Conflict("The lock is not released from the dashboard on native Windows: run "
+                                       f"patchrondo resume {task_id} --unlock in a terminal. It removes the lock only "
+                                       "after showing that the run and every process it recorded have ended")
                     raise Conflict("The lock cannot be released here: its process may still be running, or this "
                                    "platform cannot verify it")
             elif unlock:
                 raise Conflict("There is no lock to release")
             if runtime["activity"] == "starting":
                 raise Conflict("A run for this task is already starting")
+            if runtime["activity"] == "exiting":
+                raise Conflict("The previous run of this task is ending: start again once it has")
             if runtime["waiting_process"] and auto_resume is not False:
                 raise Conflict("A process is already waiting to retry this task. Stop it, or run once now "
                                "without automatic recovery")
@@ -1957,13 +1992,13 @@ class App:
             try:
                 code = process.wait(timeout=STARTUP_GRACE_SECONDS)
             except subprocess.TimeoutExpired:
-                return {"started": True, "pid": process.pid, "auto_resume": auto}
+                return {"started": True, "auto_resume": auto}
             finally:
                 self.changed.set()
             if code not in (0, 2):  # 0 = done, 2 = paused/blocked; anything else is a failure to run
                 lines = (_text(path / RUN_LOG, tail=True) or "").strip().splitlines()
                 raise RuntimeError(f"Run exited immediately (code {code}): {lines[-1] if lines else 'see the Run log'}")
-            return {"started": True, "pid": process.pid, "auto_resume": auto, "finished": True, "code": code}
+            return {"started": True, "auto_resume": auto, "finished": True, "code": code}
 
     def repair_task(self, project: Project, task_id, payload: dict) -> dict:
         """Check the environment of a task again and apply the repairs that are allowed. No model is called.
@@ -2013,20 +2048,40 @@ class App:
                 result["run_error"] = str(exc)  # the check itself succeeded and is saved
         return result
 
-    def stop_run(self, project: Project, task_id) -> dict:
-        """Interrupt the verified processes of a task, as Ctrl+C in their terminal would.
+    def stop_run(self, project: Project, task_id, payload: dict | None = None) -> dict:
+        """Stop the run of a task: it pauses at its last checkpoint, or stops waiting and keeps the retry plan.
 
-        The runner pauses the task at its last checkpoint, or stops waiting and
-        keeps the retry plan. Not available on native Windows, where an
-        interrupt cannot be delivered to a detached process safely.
+        POSIX: the verified processes are interrupted, as Ctrl+C in their
+        terminal would (`run_id` is not needed and not read). Native Windows
+        (Step 15B.2): a request to the run the page named (`run_id`), which
+        the run carries out itself (`control.py`); the answer is the stop's
+        status once the run answered (`STOP_REQUESTED` until its processes
+        are shown ended), `ALREADY_STOPPED` when that run had ended, or a
+        refusal (`StopRefused`) with its code. Nothing names a PID.
         """
+        payload = payload or {}
+        if set(payload) - {"run_id"}:
+            raise ValueError("Unknown stop option")
         if os.name != "posix":
-            raise Conflict("Stopping a run from here is not available on native Windows. Press Ctrl+C in the "
-                           "terminal of that run, or let it reach its next pause")
+            if not control.enabled():
+                raise Conflict("Stopping a run from here is not available on native Windows. Press Ctrl+C in the "
+                               "terminal of that run, or let it reach its next pause")
+            path = self.task_path(project, task_id)
+            state = read_json(path / "state.json")
+            try:
+                found = control.request_stop(path, state, task_id, payload.get("run_id"))
+            except control.Refused as exc:
+                raise StopRefused(exc.code) from exc
+            finally:
+                self.changed.set()
+            if found["status"] == control.REFUSED:
+                raise StopRefused(found["code"])
+            return {"stop": found}
         path = self.task_path(project, task_id)
         state = read_json(path / "state.json")
-        runtime = runinfo.runtime(path, state, self._owned((project.id, task_id)))
-        targets = [entry["pid"] for entry in runtime["processes"] if entry["state"] == "alive"]
+        # The numbers stay here: the page is told how many verified processes were interrupted (Step 15B.3).
+        targets = [entry["pid"] for entry in runinfo.processes(path, self._owned((project.id, task_id)))
+                   if entry["state"] == "alive"]
         if not targets:
             raise Conflict("No verified process is attached to this task")
         for pid in targets:
@@ -2035,7 +2090,7 @@ class App:
             except ProcessLookupError:
                 pass
         self.changed.set()
-        return {"signalled": targets}
+        return {"signalled": len(targets)}
 
     # --- snapshot -------------------------------------------------------------------
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import io
 import os
 from pathlib import Path
+import secrets
 import signal
 import subprocess
 import tempfile
@@ -85,6 +86,7 @@ class Launch:
         self.identity: str | None = None
         self.owner: tuple[int, str | None] | None = None
         self.kill_on_close = False
+        self.job: tuple[str, int] | None = None  # Step 15B.3: the name of its job object and the session it lives in
         self.tree_ended: bool | None = None
         self.left_behind: bool | None = None
 
@@ -93,10 +95,11 @@ class Launch:
             self.on_launch()
 
     def _began(self, pid: int, held: str, identity: str | None = None, owner: tuple | None = None,
-               kill_on_close: bool = False) -> None:
+               kill_on_close: bool = False, job: tuple | None = None) -> None:
         self.pid, self.process_tree = pid, held
         if owner is not None:
             self.supervised, self.identity, self.owner, self.kill_on_close = True, identity, owner, kill_on_close
+            self.job = job
 
     def _started(self) -> None:
         if self.on_start is not None:
@@ -116,8 +119,166 @@ class Launch:
     def recorded(self) -> dict:
         """What identifies the process and what holds it, for its process file and its attempt (`procinfo.tree_state`)."""
         owner = self.owner or (None, None)
-        return {"pid": self.pid, "start": self.identity, "tree": self.process_tree, "kill_on_close": self.kill_on_close,
-                "owner_pid": owner[0], "owner_start": owner[1]}
+        found = {"pid": self.pid, "start": self.identity, "tree": self.process_tree, "kill_on_close": self.kill_on_close,
+                 "owner_pid": owner[0], "owner_start": owner[1]}
+        if self.job is not None:  # only a named job (Step 15B.3): records of earlier versions keep their shape
+            found.update(job=self.job[0], job_session=self.job[1])
+        return found
+
+
+# --- a stop of the whole run, asked for through its control channel (Phase 2.5, Step 15B.2) -------------------------
+#
+# A run started from the dashboard is another process than the dashboard, and on native Windows it is the one that
+# owns the job object of each call (`_Job`): only the run can terminate it. `control.Watcher`, a thread of the run,
+# checks a request and calls `request_stop`. From then on the run starts no process (`_spawn`, `_register`), the call
+# that was running ends as an interruption (`Stopped`, a `KeyboardInterrupt`, so that every layer handles it as Ctrl+C),
+# and its end counts as confirmed only when its job is seen empty (`_terminate(confirm=True)`). Nothing here takes a
+# PID from anybody: only the processes this run started and holds are terminated.
+
+STOP_ACCEPTED = "accepted"
+STOP_ALREADY = "already_requested"
+# Refused: a process of this run is held by no job object (`CHILD`), so what it started could never be shown stopped.
+CALL_NOT_HELD = "call_not_held"
+# Accepted, but the system refused to terminate a job object: the call goes on until it ends or reaches its time limit.
+TERMINATE_FAILED = "terminate_failed"
+
+
+class Stopped(KeyboardInterrupt):
+    """The run was asked to stop through its control channel: an interruption, handled everywhere as Ctrl+C is.
+
+    `request` holds the run and request IDs of that request (`control.py`):
+    references, never a process ID.
+    """
+
+    def __init__(self, request: dict | None = None):
+        super().__init__("Stopped from the dashboard: the run paused at its last checkpoint")
+        self.request = {key: value for key, value in (request or {}).items() if key in ("run", "request")}
+
+    def brief(self) -> dict:
+        """What the pause keeps of the stop (`last_error.stop`): a fixed reason and the IDs of the request."""
+        return {"reason": "dashboard_stop", **self.request}
+
+
+class _Control:
+    """The stop of this process's run: the request it accepted and the processes it holds while they run."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.run: str | None = None           # the run ID this process advertises (`control.Watcher`)
+        self.request: dict | None = None      # the accepted request
+        self.active: dict[int, tuple] = {}    # id(proc) -> (proc, job, held), from `_register` to `_release`
+        self.stopped: list[bool] = []         # each process stopped after the request: its whole tree confirmed ended
+        self.terminate_failed = False
+
+    def clear(self) -> None:
+        with self.lock:
+            self.run, self.request, self.stopped, self.terminate_failed = None, None, [], False
+
+
+_control = _Control()
+
+
+def set_run(run_id: str | None) -> None:
+    """The run ID this process advertises (`control.Watcher`), named in the events that start its work."""
+    _control.run = run_id
+
+
+def run_id() -> str | None:
+    return _control.run
+
+
+def stop_requested() -> dict | None:
+    """The stop request this run accepted, or None."""
+    return dict(_control.request) if _control.request is not None else None
+
+
+def check_stop() -> None:
+    """At a boundary of the run (before a call, before a process): raise `Stopped` once a stop was accepted."""
+    if _control.request is not None:
+        raise Stopped(_control.request)
+
+
+STOP_SLICE = 0.2  # how often a wait looks for a stop; `time.sleep` in slices keeps Ctrl+C immediate on Windows too
+
+
+def stop_sleep(seconds: float) -> None:
+    """`time.sleep` that a stop ends within `STOP_SLICE`, raising `Stopped` (the wait for a planned retry).
+
+    Without a stop it sleeps as `time.sleep` would, and Ctrl+C interrupts it
+    as it interrupts `time.sleep`.
+    """
+    end = time.monotonic() + max(0.0, seconds)
+    while True:
+        if _control.request is not None:
+            raise Stopped(_control.request)
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(left, STOP_SLICE))
+
+
+def request_stop(request: dict) -> str:
+    """Stop this run: `STOP_ACCEPTED`, `STOP_ALREADY`, `CALL_NOT_HELD` (refused, nothing changed) or `TERMINATE_FAILED`.
+
+    Under the lock that `_register` and `_release` take: no process is
+    started, put in the list or closed meanwhile. Refused while a process of
+    this run is held by no job object. Otherwise the stop is set and each job
+    object the run holds is asked to terminate its processes; that answer is
+    no proof: the call's own thread confirms the end (`_terminate`). A
+    process group (POSIX, where the dashboard signals the run instead) is
+    not signalled from here: its call ends by itself or at its time limit,
+    and the next boundary stops the run.
+    """
+    with _control.lock:
+        if _control.request is not None:
+            return STOP_ALREADY
+        if any(held == CHILD for _proc, _job, held in _control.active.values()):
+            return CALL_NOT_HELD
+        _control.request = {key: value for key, value in request.items() if key in ("run", "request")}
+        failed = False
+        for _proc, job, held in list(_control.active.values()):
+            if held == JOB and job is not None and not job.kill():
+                failed = True
+        _control.terminate_failed = failed
+    return TERMINATE_FAILED if failed else STOP_ACCEPTED
+
+
+def stop_outcome() -> dict:
+    """What the stop of this run did: whether one was accepted, the processes it stopped and how many unconfirmed."""
+    with _control.lock:
+        return {"requested": _control.request is not None, "stopped": len(_control.stopped),
+                "unconfirmed": sum(1 for confirmed in _control.stopped if not confirmed),
+                "terminate_failed": _control.terminate_failed}
+
+
+def clear_stop() -> None:
+    """Forget the stop and the run ID (tests, and a process that starts a new run). The processes held stay listed."""
+    _control.clear()
+
+
+def _register(proc: subprocess.Popen, job, held: str) -> None:
+    """List a process the run holds; raise `Stopped` instead when a stop was accepted (it is then stopped by the caller)."""
+    with _control.lock:
+        if _control.request is not None:
+            raise Stopped(_control.request)
+        _control.active[id(proc)] = (proc, job, held)
+
+
+def _release(proc: subprocess.Popen, job) -> None:
+    """Take a process off the list and close its job, under the lock: `request_stop` never uses a closed handle."""
+    with _control.lock:
+        _control.active.pop(id(proc), None)
+        if job is not None:
+            job.close()
+
+
+def _stopping(exc: BaseException) -> bool:
+    return isinstance(exc, Stopped) or _control.request is not None
+
+
+def _stopped(confirmed: bool) -> None:
+    with _control.lock:
+        _control.stopped.append(confirmed)
 
 
 def stop_refused(result) -> bool:
@@ -159,6 +320,8 @@ def _kernel():
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.SetLastError.argtypes = (wintypes.DWORD,)
+    kernel.SetLastError.restype = None
     kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
     kernel.CreateJobObjectW.restype = wintypes.HANDLE
     kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
@@ -185,20 +348,37 @@ class _Job:
     `kill_on_close` (supervised calls, Step 09) sets
     `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` before any process is put in it: the
     system stops every process of the job when its last handle closes, which
-    is when this process ends however it ends (the handle is not inherited
-    and the job has no name). Breakaway is never allowed, so a descendant
+    is when this process ends however it ends (the handle is not inherited;
+    a name, below, only lets a later check find it). Breakaway is never allowed, so a descendant
     cannot leave the job. `active()` reads how many of its processes are
     still running (`JobObjectBasicAccountingInformation`).
+
+    `named` (Step 15B.3, supervised calls) gives the job a random name in
+    this session's namespace (`procinfo.JOB_NAME_PREFIX`), recorded in the
+    process file and the launch record with the session (`name`,
+    `session`), so that a later check can ask the job itself whether it is
+    gone or empty (`procinfo.job_state`) instead of inferring it from its
+    owner's end. A name that already exists is refused: the job would be
+    another one. The handle stays not inherited.
     """
 
     EXTENDED_LIMITS, ACCOUNTING, KILL_ON_JOB_CLOSE = 9, 1, 0x2000
+    ALREADY_EXISTS = 183
 
-    def __init__(self, proc: subprocess.Popen | None = None, *, kill_on_close: bool = False):
+    def __init__(self, proc: subprocess.Popen | None = None, *, kill_on_close: bool = False, named: bool = False):
         self.ctypes, wintypes, self.kernel = _kernel()
-        self.handle = self.kernel.CreateJobObjectW(None, None)
+        self.name = f"{procinfo.JOB_NAME_PREFIX}{secrets.token_hex(16)}" if named else None
+        self.session = procinfo.session_id() if named else None
+        if named and self.session is None:
+            raise OSError(0, "The session of this process is not known, so a job name could not be looked up later")
+        self.kernel.SetLastError(0)
+        self.handle = self.kernel.CreateJobObjectW(None, self.name)
         self.kill_on_close = False
         if not self.handle:
             raise OSError(self.ctypes.get_last_error(), "The job object could not be created")
+        if named and self.ctypes.get_last_error() == self.ALREADY_EXISTS:
+            self.close()
+            raise OSError(self.ALREADY_EXISTS, "A job object with that name already exists")
         try:
             if kill_on_close:
                 self._close_kills()
@@ -352,13 +532,17 @@ def _supervised_job() -> _Job | None:
     if os.name == "posix":
         return None
     try:
-        return _Job(kill_on_close=True)
+        return _Job(kill_on_close=True, named=True)
     except (OSError, AttributeError, ValueError):
         return None  # the call is started as without one (`CHILD`), and its result says so
 
 
 def _spawn(argv, cwd, *, supervise: bool, launch: Launch, **streams) -> tuple[subprocess.Popen, _Job | None]:
-    """Create the process. Supervised on native Windows: suspended, with its job object already made (`_hold`)."""
+    """Create the process. Supervised on native Windows: suspended, with its job object already made (`_hold`).
+
+    Nothing is created once the run was asked to stop (`check_stop`, Step 15B.2), not even its launch record.
+    """
+    check_stop()
     launch._launching()  # before anything is created: the caller records that a process may exist from now on
     job = _supervised_job() if supervise else None
     extra = {"creationflags": CREATE_SUSPENDED} if job is not None else {}
@@ -395,7 +579,8 @@ def _hold(proc: subprocess.Popen, job: _Job | None, *, tree: bool, supervise: bo
     if supervise:
         identity = procinfo.identity(proc.pid)  # its start time: a later reader tells it from a recycled PID
         launch._began(proc.pid, held, identity, (os.getpid(), procinfo.identity()),
-                      kill_on_close=job is not None and job.kill_on_close)
+                      kill_on_close=job is not None and job.kill_on_close,
+                      job=(job.name, job.session) if job is not None and job.name else None)
     else:
         launch._began(proc.pid, held)
     return job, held, suspended
@@ -567,12 +752,15 @@ def _execute(argv, cwd, *, stdin, timeout, pid_file, output, errors, tree=False,
                        stderr=errors, text=True, encoding="utf-8", errors="replace")
     job, held, suspended = _hold(proc, job, tree=tree, supervise=supervise, launch=launch)
     try:
+        _register(proc, job, held)  # a stop accepted since `_spawn` stops it here, before it runs on
         if pid_file is not None:
             _process_file(pid_file, proc, argv, launch, supervise)
         launch._started()
         if suspended:
+            check_stop()  # still suspended: a stop accepted meanwhile means it never runs an instruction
             _resume(proc.pid)  # its process file and its record exist: now it may run
         proc.communicate(input=stdin, timeout=timeout)
+        check_stop()  # ended because the stop terminated its job, or at the same moment: an interruption either way
         ended, left = _settle_tree(proc, job, held, launch) if supervise else (None, None)
         launch._finished(ended, left)
         return Result(proc.returncode, _captured(output), _captured(errors), process_tree=held,
@@ -584,16 +772,30 @@ def _execute(argv, cwd, *, stdin, timeout, pid_file, output, errors, tree=False,
         proc.communicate()
         return Result(proc.returncode or 124, _captured(output), _captured(errors), timed_out=True, process_tree=held,
                       kill_refused=refused, tree_ended=launch.tree_ended)
-    except BaseException:
-        refused = _terminate(proc, job, confirm=supervise)
-        launch._ended(refused)
-        launch._finished(not refused if supervise and held != CHILD else None, None)
-        raise
+    except BaseException as exc:
+        raise _interrupted(proc, job, held, launch, supervise, exc)
     finally:
-        if job is not None:
-            job.close()
+        _release(proc, job)
         if pid_file is not None and proc.poll() is not None:
             pid_file.unlink(missing_ok=True)
+
+
+def _interrupted(proc, job, held: str, launch: Launch, supervise: bool, exc: BaseException) -> BaseException:
+    """Stop the process after `exc`, and return what to raise: `exc`, or `Stopped` when the run was asked to stop.
+
+    For a stop (Step 15B.2) the end of a job object is confirmed whatever
+    the call (the job is seen empty), and recorded for the run's answer
+    (`stop_outcome`); a process no job object holds is never counted as
+    confirmed. Any other interruption is handled as before.
+    """
+    stopping = _stopping(exc)
+    refused = _terminate(proc, job, confirm=supervise or (stopping and job is not None))
+    launch._ended(refused)
+    launch._finished(not refused if supervise and held != CHILD else None, None)
+    if not stopping:
+        return exc
+    _stopped(held != CHILD and not refused)
+    return exc if isinstance(exc, Stopped) else Stopped(_control.request)
 
 
 class _Capture:
@@ -668,15 +870,18 @@ def _observed(argv, cwd, *, stdin, timeout, pid_file, output, errors, observers,
                           kill_refused=refused, tree_ended=ended, left_behind=left)
 
     try:
+        _register(proc, job, held)  # a stop accepted since `_spawn` stops it here, before it runs on
         if pid_file is not None:
             _process_file(pid_file, proc, argv, launch, supervise)
         launch._started()
         for thread in (*readers, writer):
             thread.start()
         if suspended:
+            check_stop()  # still suspended: a stop accepted meanwhile means it never runs an instruction
             _resume(proc.pid)  # its process file and its record exist: now it may run
         try:
             proc.wait(timeout=timeout)
+            check_stop()  # ended because the stop terminated its job, or at the same moment: an interruption either way
         except subprocess.TimeoutExpired:
             refused = _terminate(proc, job, confirm=supervise)
             launch._ended(refused)
@@ -687,17 +892,14 @@ def _observed(argv, cwd, *, stdin, timeout, pid_file, output, errors, observers,
         ended, left = _settle_tree(proc, job, held, launch) if supervise else (None, None)
         launch._finished(ended, left)
         return captured(False, ended is False, ended, left)
-    except BaseException:
-        refused = _terminate(proc, job, confirm=supervise)
-        launch._ended(refused)
-        launch._finished(not refused if supervise and held != CHILD else None, None)
+    except BaseException as exc:
+        raised = _interrupted(proc, job, held, launch, supervise, exc)
         _drain(readers, DRAIN_SECONDS)
         with capture.lock:
             capture.closed = True
-        raise
+        raise raised
     finally:
-        if job is not None:
-            job.close()
+        _release(proc, job)
         if pid_file is not None and proc.poll() is not None:
             pid_file.unlink(missing_ok=True)
 

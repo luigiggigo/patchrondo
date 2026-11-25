@@ -51,7 +51,7 @@ Status colors are functional and always paired with a label and an icon:
 
 | Tone | Meaning | Used for |
 |---|---|---|
-| `accent` | in progress | starting, running |
+| `accent` | in progress | starting, running, run ending (a run that released the lock and has not exited yet) |
 | `wait` (violet) | waiting on time | a process waiting for a quota retry |
 | `ok` (green) | finished well | done, tests passed, approved |
 | `warn` (amber) | needs a person, not broken | paused, retry planned without a process, interrupted |
@@ -178,6 +178,13 @@ reuses the Verification Center's overview card, figures and action rows.
 - The pause: its title, what PatchRondo established, what remains unknown,
   and whether a Resume would start an agent call; the saved message and the
   codes only inside *Technical details*.
+- A requested stop (Step 15B.2): one row with its state in words
+  (*Stopping*, *Stopped*, *Stop not confirmed*, *Stop refused*, *The run had
+  already ended*), the backend's sentence, and the status and reason codes
+  only inside *Technical details*. The header's Stop reads *Stopping…* and is
+  disabled while a stop is on its way; an unavailable Stop keeps the
+  backend's reason as its tooltip and in the row. Nothing is inferred from a
+  process in the page.
 - *What you can do* has controls only for what the backend carries out.
   What it does not is listed under *Not available here* with its reason;
   the release of an uncertain call is a command to copy with its warning,

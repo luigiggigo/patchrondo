@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import webbrowser
 
 from . import activity
-from .app import (PACKAGE_ROOT, App, Conflict, RunsAtExit, browse, first_commit, first_commit_plan,  # noqa: F401 - re-exported
+from .app import (PACKAGE_ROOT, App, Conflict, RunsAtExit, StopRefused, browse, first_commit, first_commit_plan,  # noqa: F401 - re-exported
                   inspect_repository, pick_folder)
 from .commands import join_command, split_command  # noqa: F401 - re-exported
 from .live import Hub
@@ -147,8 +147,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _json(self, status: int, obj: dict) -> None:
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
-    def _error(self, status: int, message: str, code: str) -> None:
-        self._json(status, {"error": message, "code": code})
+    def _error(self, status: int, message: str, code: str, **extra) -> None:
+        self._json(status, {"error": message, "code": code, **extra})
 
     # --- checks ---------------------------------------------------------------------
 
@@ -173,6 +173,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(status, body)
         except (NotFound, FileNotFoundError) as exc:
             self._error(404, str(exc) or "Not found", "not_found")
+        except StopRefused as exc:  # Step 15B.2: the reason is a fixed code the page words and shows in its details
+            self._error(409, str(exc), "stop_refused", reason=exc.reason)
         except Conflict as exc:
             self._error(409, str(exc), "conflict")
         except (ValueError, KeyError, json.JSONDecodeError) as exc:
@@ -445,7 +447,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if match := re.fullmatch(TASK + "/repair", path):
             return 200, app.repair_task(app.ws.get(match.group(1)), unquote(match.group(2)), payload)
         if match := re.fullmatch(TASK + "/stop", path):
-            return 202, app.stop_run(app.ws.get(match.group(1)), unquote(match.group(2)))
+            found = app.stop_run(app.ws.get(match.group(1)), unquote(match.group(2)), payload)
+            # Step 15B.2: 202 while the stop is on its way (and for POSIX's signal); a stop that already stands is an answer.
+            return (200 if found.get("stop", {}).get("status", "STOP_REQUESTED") != "STOP_REQUESTED" else 202), found
         raise FileNotFoundError("Not found")
 
     def _patch(self, path: str, payload: dict) -> tuple[int, dict]:

@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -24,6 +25,14 @@ PROVIDERS = {name: {"name": name, "label": spec["label"], "installed": True, "pa
 
 # A criterion as the reviewer's prompt lists it: a row of the JSON in its brief (the answer template has no space after the colon).
 CRITERION_ROW = re.compile(r'"id": "(AC-\d{2,4})"')
+
+
+def stale_lock() -> dict:
+    """A task lock left by a run that is gone (Step 15B.3): the number of a process that has exited, with a start time
+    no live process has. An invalid lock (`{"pid": -1}`) is no longer that: `--unlock` never removes one."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return {"pid": child.pid, "start": "win:1" if os.name == "nt" else "linux:1", "time": "2026-11-25T10:00:00+00:00"}
 
 
 def outcomes(prompt: str, outcome: str = "SATISFIED") -> list[dict]:

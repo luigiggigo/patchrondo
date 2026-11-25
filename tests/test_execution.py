@@ -392,7 +392,9 @@ class LegacyTests(unittest.TestCase):
         only. Since Step 11 `progress.py` loads the record to observe a task's attempts: loading, enums and the
         patterns of IDs and fingerprints, nothing that makes, changes or releases an attempt
         (`test_progress.StructureTests`). Since Step 15A `core._integrity` loads it so that `adaptive.integrity` can
-        judge the policy an adaptive record must be bound to: loading only."""
+        judge the policy an adaptive record must be bound to: loading only. Since Step 15B.2 `control.py` loads it to
+        tell whether a stop may be offered and whether a stopped call is still uncertain: loading only. Since Step
+        15B.3 `storage.check_lock` loads it to tell a lock left mid-call (`ORPHANED_LOCK`): loading only."""
         users = {}
         for source in sorted(SOURCES.glob("*.py")):
             if source.name == "execution.py":
@@ -407,7 +409,14 @@ class LegacyTests(unittest.TestCase):
                         for node in ast.walk(function) if isinstance(node, ast.Attribute)
                         and isinstance(node.value, ast.Name) and node.value.id == "execution")
         self.assertEqual(set(users), {"core.py", "continuation.py", "reconciliation.py", "progress.py", "adaptive.py",
-                                      "execreport.py", "app.py"})
+                                      "execreport.py", "app.py", "control.py", "storage.py"})
+        # Since Step 15B.3 the diagnosis of a lock left behind reads whether the record holds a call without an end
+        # (`storage._in_progress`): loading only; it never decides whether the lock may be removed.
+        self.assertLessEqual({name for _, name in users["storage.py"]}, {"load", "InvalidRecord"})
+        # Since Step 15B.2 the dashboard's stop reads whether a task is recorded and whether its record holds a call
+        # that may still run (`control.availability`, `control._uncertain`): loading only, nothing that makes, admits,
+        # changes or releases an attempt.
+        self.assertLessEqual({name for _, name in users["control.py"]}, {"KEY", "load", "InvalidRecord"})
         # Since Step 14 the dashboard reads the project's `execution` section for Settings (`App._execution_settings`):
         # the configuration's validation and the profiles' tables, never a task's record and nothing that makes,
         # admits, sizes, changes or releases an attempt.

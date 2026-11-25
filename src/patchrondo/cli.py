@@ -9,7 +9,7 @@ import signal
 import sqlite3
 import sys
 
-from . import __version__, acceptance, agents, bundle, doctor, evidence, rag, recovery, runinfo
+from . import __version__, acceptance, agents, bundle, control, doctor, evidence, rag, recovery, runinfo
 from .core import (attach_evidence, config, create_task, decide_authorization, diagnose_attempt, draft_tests, initialize,
                    recheck_acceptance, release_attempt, task_config, task_dir)
 from .storage import read_json
@@ -49,7 +49,8 @@ def parser() -> argparse.ArgumentParser:
         cmd = sub.add_parser(action)
         cmd.add_argument("task_id", help="Task ID such as T-0123456789ab")
         if action in {"run", "resume"}:
-            cmd.add_argument("--unlock", action="store_true", help="Recover a stale lock only after checking process IDs")
+            cmd.add_argument("--unlock", action="store_true", help="Remove a lock left by a run that is gone, only once the run and every process it "
+                                  "recorded are shown gone (by process ID and start time); otherwise explain why not")
             cmd.add_argument("--auto-resume", action=argparse.BooleanOptionalAction, default=None,
                              help="After a provider usage limit, keep this process waiting and retry at the reset "
                                   "or after a backoff, within the configured caps. --no-auto-resume runs once and "
@@ -237,10 +238,14 @@ def main(argv: list[str] | None = None) -> int:
                 # The global agent settings live beside the project registry. A run started by the interface
                 # is given a project's own state directory as its home and is told where they are.
                 shared = root if (root / REGISTRY).exists() or (root / agents.STORE).exists() else None
+                # Step 15B.2: on native Windows the run offers a stop channel, read by a thread of its own; the
+                # dashboard asks this run (by its run ID) to stop, and the run terminates what it holds itself.
+                run_id = control.new_run_id() if control.enabled() else None
+                path = task_dir(home, opts.task_id)
                 if opts.draft_tests:
                     if opts.auto_resume is not None:
                         raise ValueError("--draft-tests takes no --auto-resume option: it never retries")
-                    with runinfo.attached(task_dir(home, opts.task_id), False):
+                    with runinfo.attached(path, False, run_id), control.Watcher(path, opts.task_id, run_id):
                         state = draft_tests(home, opts.task_id, force_unlock=opts.unlock, agents_root=shared)
                     draft = state["test_draft"]
                     if draft["status"] == "completed":
@@ -251,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
                         return 0
                     print(f"{state['id']} · the developer did not write tests: {draft['message']}")
                     return 2
-                with runinfo.attached(task_dir(home, opts.task_id), auto):
+                with runinfo.attached(path, auto, run_id), control.Watcher(path, opts.task_id, run_id):
                     state = recovery.supervise(home, opts.task_id, force_unlock=opts.unlock,
                                                auto_resume=opts.auto_resume,
                                                notify=lambda message: print(message, flush=True), agents_root=shared)

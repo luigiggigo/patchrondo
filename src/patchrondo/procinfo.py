@@ -19,6 +19,14 @@ started is gone only when its group has no member (POSIX) or when the job
 object that held it stopped everything in it, which a job set to stop its
 processes when its last handle closes did once the process that held the
 handle (its owner) is gone (native Windows).
+
+Step 15B.3: a job object made since then has a random name in the session's
+namespace (`process._Job(named=True)`), recorded with the session that made
+it. Once its owner is no longer shown running, the job itself is asked
+(`job_state`): a name that no longer opens means its last handle closed, so
+the system stopped everything in it; a job that still opens (another handle
+kept it, as a duplicated handle would) answers how many processes still run
+in it. A record without a name keeps the earlier rule (the owner gone).
 """
 from __future__ import annotations
 
@@ -143,6 +151,87 @@ def group_state(pgid) -> str:
     return ALIVE
 
 
+def session_id() -> int | None:
+    """Native Windows: the logon session of this process (where a `Local\\` job name lives); None elsewhere or unknown."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.ProcessIdToSessionId.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+        kernel.ProcessIdToSessionId.restype = wintypes.BOOL
+        found = wintypes.DWORD()
+        if not kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(found)):
+            return None
+        return int(found.value)
+    except Exception:  # noqa: BLE001 - unknown, never a crash of the caller
+        return None
+
+
+JOB_NAME_PREFIX = "Local\\PatchRondo-job-"
+JOB_NAME_LENGTH = len(JOB_NAME_PREFIX) + 32
+
+
+def valid_job_name(name) -> bool:
+    """Whether `name` is one `process._Job(named=True)` gives: the prefix and 32 lowercase hexadecimal digits."""
+    return isinstance(name, str) and len(name) == JOB_NAME_LENGTH and name.startswith(JOB_NAME_PREFIX) \
+        and all(char in "0123456789abcdef" for char in name[len(JOB_NAME_PREFIX):])
+
+
+def _open_job(name: str) -> tuple[str, str]:
+    """Ask the system about the job object named `name` (native Windows): (ALIVE|DEAD|UNKNOWN, code).
+
+    The handle is held for the two calls only. ERROR_FILE_NOT_FOUND (2) is
+    the one answer that the job is gone: a job's name lasts as long as a
+    handle to it is open, and when the last one closed the system stopped
+    every process in it (KILL_ON_JOB_CLOSE, read back when it was made).
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class Accounting(ctypes.Structure):
+        _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+                    ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                    ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+                    ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenJobObjectW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.OpenJobObjectW.restype = wintypes.HANDLE
+    kernel.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                 ctypes.POINTER(wintypes.DWORD))
+    kernel.QueryInformationJobObject.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.OpenJobObjectW(0x0004, False, name)  # JOB_OBJECT_QUERY
+    if not handle:
+        return (DEAD, "job_closed") if ctypes.get_last_error() == 2 else (UNKNOWN, "job_unknown")
+    try:
+        found = Accounting()
+        if not kernel.QueryInformationJobObject(handle, 1, ctypes.byref(found), ctypes.sizeof(found), None):
+            return UNKNOWN, "job_unknown"  # JobObjectBasicAccountingInformation not given
+        return (DEAD, "job_empty") if found.ActiveProcesses == 0 else (ALIVE, "job_running")
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def job_state(name, session) -> tuple[str, str]:
+    """Whether the named job object of a supervised call still holds a running process: (ALIVE|DEAD|UNKNOWN, code).
+
+    UNKNOWN unless on native Windows, with a name `process._Job` gives, in
+    the session that made it (a `Local\\` name is looked up in the caller's
+    own session: another session's job would never be found there).
+    """
+    if sys.platform != "win32" or not valid_job_name(name):
+        return UNKNOWN, "job_unknown"
+    here = session_id()
+    if type(session) is not int or here is None or here != session:
+        return UNKNOWN, "job_other_session"
+    try:
+        return _open_job(name)
+    except Exception:  # noqa: BLE001 - a failed probe is "unknown", never a crash of the caller
+        return UNKNOWN, "job_unknown"
+
+
 # The codes `tree_state` gives with its answer: fixed words, for diagnostics and records (never a PID).
 LEADER_UNKNOWN = frozenset({"no_process_id", "no_identity", "process_unknown"})
 
@@ -185,11 +274,13 @@ def tree_state(entry) -> tuple[str, str]:
                                                                               (UNKNOWN, "group_unknown"))
     if tree == "job_object" and entry.get("kill_on_close") is True:
         owner, mark = entry.get("owner_pid"), entry.get("owner_start")
-        if type(owner) is int and owner > 0 and isinstance(mark, str) and mark:
-            holder = state(owner, mark)
-            if holder == DEAD:
-                return DEAD, "job_closed"
-            if holder == ALIVE:
-                return ALIVE, "owner_running"
+        holder = state(owner, mark) if type(owner) is int and owner > 0 and isinstance(mark, str) and mark else UNKNOWN
+        if holder == ALIVE:
+            return ALIVE, "owner_running"
+        if "job" in entry and entry.get("job") is not None:
+            # Step 15B.3: the job itself answers, whatever the owner's end showed (a duplicated handle keeps it open).
+            return job_state(entry.get("job"), entry.get("job_session"))
+        if holder == DEAD:
+            return DEAD, "job_closed"
         return UNKNOWN, "owner_unknown"
     return UNKNOWN, "descendants_unknown"

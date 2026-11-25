@@ -25,6 +25,19 @@ PATTERNS = {
 }
 
 
+# What PatchRondo's runs write beside their process files: launch records (process numbers, job names, session IDs),
+# attached markers and stop requests (Phase 2.5). Matched by folder and name, so an editor's `launch.json` is not.
+RUN_METADATA = (
+    (re.compile(r"(?:attempt-\d{3}|test-draft-\d{2})"), re.compile(r"launch\.json")),
+    (re.compile(r"attached"), re.compile(r"\d+\.json")),
+    (re.compile(r"control"), re.compile(r"stop-R-[0-9a-f]{16}(?:\.answer)?\.json")),
+)
+
+
+def _run_metadata(folder: str, name: str) -> bool:
+    return any(where.fullmatch(folder) and what.fullmatch(name) for where, what in RUN_METADATA)
+
+
 def scan(root: Path) -> tuple[int, list[str]]:
     findings = []
     count = 0
@@ -53,8 +66,9 @@ def scan(root: Path) -> tuple[int, list[str]]:
             count += 1
             if (name == ".env" or (name.startswith(".env.") and name != ".env.example")
                 or path.suffix.lower() in {".pem", ".key", ".p12", ".pfx", ".log"}
-                or name in {"state.json", ".run.lock"}
-                or name.endswith(".active-process.json")):
+                or name in {"state.json", ".run.lock", ".run.lock.lock"}
+                or name.endswith(".active-process.json")
+                or _run_metadata(base.name, name)):
                 findings.append(f"{relative}: credential, log or runtime-state file")
                 continue
             if path.stat().st_size > 2_000_000:

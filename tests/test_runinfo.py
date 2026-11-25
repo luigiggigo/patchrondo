@@ -83,7 +83,8 @@ class RuntimeTests(unittest.TestCase):
             lock = read_json(self.path / ".run.lock")
             self.assertEqual(lock["start"], procinfo.identity())  # the lock records which process instance holds it
             found = self.runtime("running")
-            self.assertEqual((found["activity"], found["lock"]["holder"], found["lock"]["pid"]), ("running", "alive", os.getpid()))
+            self.assertEqual((found["activity"], found["lock"]["holder"]), ("running", "alive"))
+            self.assertNotIn("pid", found["lock"])  # the page gets states and the run ID, never a process number
             self.assertFalse(found["can_start"] or found["can_unlock"])
         self.assertEqual(self.runtime("paused")["lock"], None)
 
@@ -132,7 +133,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual((found["activity"], found["active"], found["can_stop"]), ("plan_unverified", False, False))
         # Not shown as waiting, and not treated as gone either: the API refuses a second automatic run.
         self.assertEqual((found["waiting_process"], found["waiting_unverified"], found["unverified"], found["can_start"]),
-                         (False, True, [os.getpid()], True))
+                         (False, True, 1, True))
 
     def test_an_unverifiable_marker_is_listed_whatever_the_saved_status(self):
         self.marker(os.getpid(), None, auto_resume=False)
@@ -140,14 +141,14 @@ class RuntimeTests(unittest.TestCase):
             with self.subTest(status=status, plan=bool(plan)):
                 found = self.runtime(status, plan)
                 self.assertEqual((found["activity"], found["active"], found["waiting_unverified"], found["unverified"]),
-                                 (activity, False, False, [os.getpid()]))
+                                 (activity, False, False, 1))
         self.assertTrue((self.path / runinfo.MARKERS / f"{os.getpid()}.json").exists())  # never removed on a guess
 
     def test_verified_and_absent_processes_are_not_listed_as_unverified(self):
-        self.assertEqual(self.runtime("paused", PLAN)["unverified"], [])
+        self.assertEqual(self.runtime("paused", PLAN)["unverified"], 0)
         self.marker(os.getpid(), procinfo.identity())
         found = self.runtime("paused", PLAN)
-        self.assertEqual((found["activity"], found["waiting_unverified"], found["unverified"]), ("waiting_retry", False, []))
+        self.assertEqual((found["activity"], found["waiting_unverified"], found["unverified"]), ("waiting_retry", False, 0))
 
     def test_stopped_recovery_and_owned_children(self):
         self.assertEqual(self.runtime("paused", {**PLAN, "status": "stopped", "stop_reason": "max_consecutive_retries"})["activity"],

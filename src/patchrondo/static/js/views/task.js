@@ -8,8 +8,8 @@ import { ago, bytes, clock, duration, fullDate, humanize, markdown, plural } fro
 import { href, navigate, replace } from "../router.js";
 import { emptyState, rondoNote, taskMessage } from "../rondo.js";
 import { getTask, state } from "../store.js";
-import { CRITERION_STATUS, OUTCOMES, RECOVERY_SOURCES, SEVERITY, TEST_TONE, VERDICTS, activityOf, agentName, configured, errorOf, preparation,
-  stopReason } from "../tasks.js";
+import { CRITERION_STATUS, LOCK_PROCESSES, LOCK_RUNNERS, LOCK_VERDICTS, OUTCOMES, RECOVERY_SOURCES, SEVERITY, TEST_TONE, VERDICTS, activityOf,
+  agentName, configured, errorOf, preparation, stopReason } from "../tasks.js";
 import { activityBadge, badge, busy, button, callout, confirm, copyButton, dialog, iconButton, loadingBlock, menuItem, popover, tabs,
   toast, toastError, toggle } from "../ui.js";
 import { criteriaPanel } from "./criteria.js";
@@ -85,19 +85,35 @@ function runDialog(task, detail, { warning = null } = {}) {
   });
 }
 
+// Step 15B.2: on native Windows the request names the run this page shows (`runtime.stop.run_id`), so a page left open
+// from an earlier run cannot stop a newer one: the backend refuses it. What the answer says is shown as said; the task
+// is shown stopped only once the backend says its processes were shown ended.
+const STOP_TOASTS = {
+  STOP_REQUESTED: (stop) => stop.acknowledged ? "Stop requested: the run is ending its current call. The task pauses once its processes are shown ended."
+    : "Stop requested. The run has not read it yet; this page shows when it does.",
+  STOPPED: () => "Stopped: the run's processes were shown ended and the task paused at its last checkpoint.",
+  STOP_UNCONFIRMED: (stop) => stop.message,
+  ALREADY_STOPPED: () => "The run had already ended: nothing was stopped.",
+};
+
 async function stopRun(task) {
   const waiting = task.runtime.activity === "waiting_retry";
+  const control = task.runtime.stop?.via === "control";
   const ok = await confirm({
     title: waiting ? "Stop waiting for the retry?" : "Stop this run?", confirmLabel: waiting ? "Stop waiting" : "Stop run", variant: "danger", iconName: "stop",
     body: h("p", {}, waiting
       ? "The waiting process is interrupted. The retry plan stays saved, but nothing will retry by itself until you resume."
-      : "The run is interrupted like Ctrl+C in its terminal: the current agent or test command is stopped and the task pauses at its last checkpoint. Work the agent already wrote stays in the worktree."),
+      : control
+        ? "The run ends its current agent or test command and everything it started, then pauses at its last checkpoint; no other call starts. It is shown stopped only once those processes are shown ended. Work the agent already wrote stays in the worktree."
+        : "The run is interrupted like Ctrl+C in its terminal: the current agent or test command is stopped and the task pauses at its last checkpoint. Work the agent already wrote stays in the worktree."),
   });
   if (!ok) return;
   try {
-    await api.post(`/api/projects/${task.project}/tasks/${task.id}/stop`, {});
-    toast("Stop requested. The task pauses as soon as its process reacts.");
-  } catch (error) { toastError(error); }
+    const result = await api.post(`/api/projects/${task.project}/tasks/${task.id}/stop`, control ? { run_id: task.runtime.stop.run_id } : {});
+    const stop = result?.stop;
+    if (!stop) toast("Stop requested. The task pauses as soon as its process reacts.");
+    else toast((STOP_TOASTS[stop.status] || (() => stop.message))(stop), { tone: stop.status === "STOP_UNCONFIRMED" ? "danger" : undefined });
+  } catch (error) { toastError(error, error?.code === "stop_refused" ? "Not stopped: " : ""); }
 }
 
 async function unlockRun(task) {
@@ -122,9 +138,16 @@ async function unlockRun(task) {
 function actions(task, detail, outlook = null) {
   const runtime = task.runtime;
   const items = [];
-  if (runtime.can_stop) items.push(button(runtime.activity === "waiting_retry" ? "Stop waiting" : "Stop", { iconName: "stop", onClick: () => stopRun(task) }));
-  else if (runtime.active && !state.about?.platform?.stop_supported) {
-    items.push(button("Stop", { iconName: "stop", disabled: true, tip: "Not available on native Windows: press Ctrl+C in the run's terminal, or let it reach its next pause" }));
+  const stop = runtime.stop || {};
+  if (runtime.can_stop) {
+    const control = button(runtime.activity === "waiting_retry" ? "Stop waiting" : "Stop", { iconName: "stop", attrs: { "data-action": "stop" },
+      onClick: () => busy(control, () => stopRun(task)) });
+    items.push(control);
+  } else if (stop.status?.status === "STOP_REQUESTED") {
+    items.push(button("Stopping…", { iconName: "stop", disabled: true, attrs: { "data-action": "stop" }, tip: stop.status.message }));
+  } else if (runtime.active && (!state.about?.platform?.stop_supported || stop.via === "control")) {
+    items.push(button("Stop", { iconName: "stop", disabled: true, attrs: { "data-action": "stop" },
+      tip: stop.explanation || "Not available on native Windows: press Ctrl+C in the run's terminal, or let it reach its next pause" }));
   }
   if (runtime.can_unlock) items.push(button("Release lock and resume", { variant: "primary", iconName: "lock", onClick: () => unlockRun(task) }));
   else if (runtime.can_start) {
@@ -350,9 +373,8 @@ function recoveryCard(task, plan) {
   if (!plan || typeof plan !== "object") return null;
   const activity = task.runtime.activity;
   const used = plan.consecutive_failures, limit = plan.max_consecutive_retries;
-  const process = task.runtime.processes.find((entry) => entry.state === "alive");
   const stateLine = {
-    waiting_retry: ["wait", `A process is waiting${process ? ` (PID ${process.pid})` : ""}. It retries at the planned time for as long as it keeps running.`],
+    waiting_retry: ["wait", "A process is waiting. It retries at the planned time for as long as it keeps running."],
     plan_only: ["warn", "Saved plan only: no process is waiting. Nothing retries until you resume."],
     plan_unverified: ["warn", "A waiting process was recorded, but this computer cannot verify that it is alive. Until that is settled a second automatic run is refused; a run without automatic recovery stays possible."],
     recovery_stopped: ["warn", "Automatic recovery has ended. Resume by hand when the cause is resolved."],
@@ -412,14 +434,12 @@ function overviewPanel(feed) {
     memo(el, [detail.stamp, task.runtime, detail.effective, detail.worktree_exists, ago(data.recovery?.resume_at), state.providers?.providers, frozen,
       detail.acceptance?.summary, detail.acceptance?.outcome, showing], () => [
       h("div", { class: "stack" },
-        task.runtime.activity === "stale_lock" && !task.runtime.can_unlock ? callout({ tone: "danger", iconName: "lock", title: "The lock has to be removed by hand on native Windows",
-          body: ["PatchRondo found no live process for this lock, but on native Windows the engine cannot confirm that for the agent's child processes. After checking that no claude, codex or test process is still running, delete ",
-            h("span", { class: "mono break" }, `${state.projects.get(task.project)?.home}/tasks/${task.id}/.run.lock`), " and resume. WSL2 does this check for you."] }) : null,
-        task.runtime.unverified.length ? callout({ tone: "warn", iconName: "alert", title: "A recorded process cannot be verified",
-          body: [`PID ${task.runtime.unverified.join(", ")} was recorded as attached to this task, and this computer cannot tell whether that process still exists. `,
+        task.runtime.activity === "stale_lock" && !task.runtime.can_unlock ? staleLockCard(task) : null,
+        task.runtime.unverified ? callout({ tone: "warn", iconName: "alert", title: "A recorded process cannot be verified",
+          body: [`${plural(task.runtime.unverified, "process", "processes")} recorded as attached to this task cannot be verified: this computer cannot tell whether it still exists. `,
             "PatchRondo does not assume that it is gone: while this is open the project cannot be removed, and a planned retry cannot be started a second time with automatic recovery. ",
-            "If it is a PatchRondo run, stop it in its terminal. If it is another program, or it is gone, delete ",
-            task.runtime.unverified.map((pid, index) => [index ? ", " : "", h("span", { class: "mono break" }, `${state.projects.get(task.project)?.home}/tasks/${task.id}/attached/${pid}.json`)]), "."] }) : null,
+            "If it is a PatchRondo run, stop it in its terminal. If it is another program, or it is gone, delete its marker file (it names the process) in ",
+            h("span", { class: "mono break" }, `${state.projects.get(task.project)?.home}/tasks/${task.id}/attached`), "."] }) : null,
         record ? environmentCard(task, record, error)
           : consent ? form
           : validation ? validationCard(task, detail, error)
@@ -467,16 +487,37 @@ function overviewPanel(feed) {
   } };
 }
 
+// No process number is shown (Step 15B.3): the backend sends states and the run ID only.
 function processLine(task) {
   const runtime = task.runtime;
   const lock = runtime.lock;
   const alive = runtime.processes.filter((entry) => entry.state === "alive");
-  if (lock && lock.holder === "alive") return `Running, verified (PID ${lock.pid})`;
-  if (lock && lock.holder === "dead") return `Lock left by a process that is gone${lock.pid ? ` (PID ${lock.pid})` : ""}`;
-  if (lock) return alive.length ? `Running (PID ${alive[0].pid})` : `Locked; process not verifiable${lock.pid ? ` (PID ${lock.pid})` : ""}`;
-  if (alive.length) return `${runtime.activity === "waiting_retry" ? "Waiting" : "Attached"}, verified (PID ${alive[0].pid})`;
+  const run = lock?.run_id ? ` (${lock.run_id})` : "";
+  if (lock && lock.holder === "alive") return `Running, verified${run}`;
+  if (lock && lock.holder === "dead") return `Lock left by a process that is gone${run}`;
+  if (lock) return alive.length ? `Running${run}` : `Locked; process not verifiable${run}`;
+  if (runtime.activity === "exiting") return "The run has finished its work and is ending";
+  if (alive.length) return `${runtime.activity === "waiting_retry" ? "Waiting" : "Attached"}, verified`;
   if (runtime.processes.length) return "A recorded process cannot be verified";
   return "No process attached";
+}
+
+// A lock left behind where the dashboard offers no release (native Windows): what `--unlock` would find, as the
+// backend checked it (`storage.check_lock`), and the command that checks again before removing anything.
+function staleLockCard(task) {
+  const check = task.runtime.lock?.check;
+  const verdict = LOCK_VERDICTS[check?.verdict];
+  const command = `patchrondo resume ${task.id} --unlock`;
+  const where = h("span", { class: "mono break" }, `${state.projects.get(task.project)?.home}/tasks/${task.id}/.run.lock`);
+  if (!check || !verdict) return callout({ tone: "danger", iconName: "lock", title: "A lock was left behind",
+    body: ["The run that took this task's lock is gone. Run ", h("span", { class: "mono" }, command), " in a terminal: PatchRondo checks the run and every process it recorded before it removes ", where, "."] });
+  const lines = check.processes.map((item) => h("li", {}, h("span", { class: "mono break" }, item.file), `: ${LOCK_PROCESSES[item.code] || humanize(item.code)}`));
+  return callout({ tone: check.removable ? "warn" : "danger", iconName: "lock", title: `Lock left behind · ${verdict.label}`,
+    body: [h("div", {}, verdict.text, check.run_id ? ` Run ${check.run_id}.` : "", ` ${LOCK_RUNNERS[check.runner] ? `Runner: ${LOCK_RUNNERS[check.runner]}.` : ""}`),
+      lines.length ? h("ul", { class: "plain-list" }, lines) : null,
+      check.removable
+        ? h("div", {}, "To release it, run ", h("span", { class: "mono" }, command), " in a terminal: it checks again and removes only this lock. The dashboard does not release locks on native Windows.")
+        : h("div", {}, "PatchRondo keeps the lock. When every process listed has ended, run ", h("span", { class: "mono" }, command), " in a terminal; it removes the lock only once it can show that. If it still cannot, check by hand that nothing of this task is running before deleting ", where, " yourself: that is your statement, not a check.")] });
 }
 
 function activityPanel() {

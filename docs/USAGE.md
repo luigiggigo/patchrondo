@@ -76,9 +76,16 @@ Things worth knowing:
   *Validate* and says what each one needs. See
   [Criteria and checks](#criteria-and-checks).
 - **Stopping.** *Stop* interrupts a run, or a process waiting for a retry, like
-  Ctrl+C in its terminal. It is available on Linux, macOS and WSL2. On native
-  Windows it is shown as unavailable: use Ctrl+C in the terminal of a run
-  started from the command line, or let the run reach its next pause.
+  Ctrl+C in its terminal. On Linux, macOS and WSL2 it signals the run. On
+  native Windows (since November 25, 2026) it asks the run shown on the page
+  to stop: the run ends its current agent or test command and everything it
+  started, then pauses at its last checkpoint, and the page says *Stopping…*
+  until those processes are shown ended, then *Stopped*, or *Stop not
+  confirmed* when nothing could show it (the task then waits as for an agent
+  call that may still be running). It is offered there for a task recorded by
+  Adaptive Execution while it works, and for any run waiting for a retry;
+  otherwise the page says why it is not, and Ctrl+C in the run's terminal
+  still works. A page left open from an earlier run cannot stop a newer one.
 - **After a crash.** If a run was killed and left its lock, the task page
   offers *Release lock and resume* once the lock's process is verified gone
   (Linux, macOS, WSL2). The engine repeats the check for every recorded agent
@@ -364,8 +371,9 @@ never starts an agent or changes the task.
   agent call. The message saved with it and its codes are under *Technical
   details*.
 - **What you can do**: Resume (the usual confirmation, after the task is read
-  again; it uses your plan quota), Stop (only where the dashboard can stop a
-  run; on native Windows press Ctrl+C in the run's terminal), and for an
+  again; it uses your plan quota), Stop (only where the backend can stop the
+  run; where a stop was asked, whether it is on its way, done, refused or not
+  confirmed, with its codes under *Technical details*), and for an
   agent call that may still be running, the commands to diagnose it and,
   after you checked that nothing of it is left, to release it, which you run
   in a terminal. Changing a task's budget or policy is not available: budgets
@@ -872,8 +880,21 @@ process started may still be running (on POSIX, a member of its process group;
 since November 10, 2026 a process file that names the process's identity is
 read by that identity, and one that names a job object is gone only when the
 run that held the job is gone too). On POSIX a lock whose PID now belongs to
-another program is not taken for the runner. On native Windows, manual lock
-removal is required after a reboot.
+another program is not taken for the runner.
+
+Since November 25, 2026 (Step 15B.3) `--unlock` works on native Windows too:
+the lock is removed only when the run that took it is shown gone by its
+process number and start time (a number alone is never enough there), and
+every process recorded in the task's runs is shown gone. An agent call held
+by a named job object is gone once the job no longer exists or holds no
+process. When that cannot be shown, `--unlock` keeps the lock and prints why:
+the verdict (`ACTIVE_RUN`, `PROCESS_TREE_UNCERTAIN`, `METADATA_UNREADABLE`,
+…), the run the lock names, each process file it found (inside the task
+folder; the file holds the process number) and what to do. A lock that
+cannot be read is never removed, on any system: after checking that nothing
+of the task runs, deleting it is your own statement. The dashboard shows the
+same diagnosis on the task page and does not release locks on native
+Windows.
 
 Statuses: `ready`, `running`, `paused`, `done`, `blocked`.
 Phases: `develop`, `test`, `review`, `validate`, `complete`.

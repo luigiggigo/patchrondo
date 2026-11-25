@@ -87,9 +87,23 @@ Execution record integrity implemented on November 22, 2026, as Step
 15B.1: a task whose execution record is missing while its history or runs
 show recorded agent calls pauses before any agent call, and is never run
 as a task never recorded nor given a new record with fresh budgets; the
-API and the Execution tab say the same. The rest of Step 15B, Steps 15C-15D
-and the real-provider validation are not started. See
+API and the Execution tab say the same. See
 [architecture section 20](ARCHITECTURE.md#execution-record-integrity-step-15b1).
+
+The dashboard's Stop on native Windows implemented on November 25, 2026, as
+Step 15B.2: a request that the verified run the page names carries out
+itself, terminating only the job objects it holds and starting nothing
+afterwards; refused for runs it cannot stop safely. See
+[architecture section 20](ARCHITECTURE.md#stopping-a-run-from-the-dashboard-on-native-windows-step-15b2).
+
+Task-lock recovery and platform hardening implemented on November 25, 2026,
+as Step 15B.3: `--unlock` removes a lock left behind on native Windows too,
+only once the run that took it and every process it recorded are shown gone
+(never from a process number alone, never an unreadable lock, one `--unlock`
+at a time); a supervised call's job object has a name the check can ask; a
+run that is ending is shown as such; the dashboard receives no process
+number. Steps 15C-15D and the real-provider validation are not started. See
+[architecture section 20](ARCHITECTURE.md#task-lock-recovery-and-the-status-of-an-ending-run-step-15b3).
 
 ## Separate proposal — 0.35 Evidence Engine
 
@@ -157,9 +171,12 @@ authorization is granted by this roadmap.
 - Real-provider validation per platform and CLI version, including resumption
   after interruption and observed quota/reset formats; named time zones and
   a possible supervisor service. A saved retry plan still needs a live run.
-- Agent process-tree supervision on native Windows, needed for Stop and stale
-  lock recovery there. Check process trees are handled by the runner; agent
-  trees remain a separate limitation.
+- Stale lock recovery on native Windows for agent calls of tasks without an
+  execution record: their process files name a PID only, so `--unlock` keeps
+  the lock (Step 15B.3 recovers it when every recorded process is shown gone;
+  agent process trees of recorded tasks are supervised since Phase 2.5 Step
+  09, and the dashboard's Stop uses them since Step 15B.2). Such calls are
+  still terminated alone.
 - Risky-tool approval requests and notifications; an independently consented
   executor for builds, packaging and integration checks beyond configured checks.
 - Changing criterion kinds after task creation; continuing provider CLI

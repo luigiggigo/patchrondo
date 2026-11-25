@@ -532,8 +532,8 @@ they reach the page, which inserts them as text. Reading it takes no lock,
 writes nothing and starts nothing; while a run works it is read at most every
 four seconds, and not at all while no view shows it. The page writes only
 through the existing Run and Stop routes, each behind its confirmation and
-the backend's own checks (the task lock, process truth, Stop refused on
-native Windows). Releasing an attempt that may still run stays a command
+the backend's own checks (the task lock, process truth, and on native
+Windows a stop request only for the verified run the page names). Releasing an attempt that may still run stays a command
 the user runs in a terminal with `--confirm-stopped`; the page offers no
 button for it, and no control that amends a budget or a task's policy.
 
@@ -668,7 +668,12 @@ task and the removal of its project are refused until a person has settled
 it. It never removes a lock:
 releasing a stale lock is a confirmed action that starts
 `patchrondo run --unlock`, and the engine applies its own check to every
-recorded process. Neither that action nor Stop is available on native Windows.
+recorded process. That action is not available on native Windows, where
+`--unlock` is run from a terminal (since Step 15B.3 it can succeed there:
+see "Task-lock recovery" below). Stop is (since Step 15B.2), as a request
+that the run itself carries out: see "Stopping a run on native Windows"
+below. The interface and its API receive no process number, start time,
+job name or session: states, counts, codes and run IDs only (Step 15B.3).
 
 **No secrets.** `settings.json`, `projects.json` and the project
 configurations contain paths, names, limits and test commands. PatchRondo does
@@ -681,6 +686,49 @@ its repositories, worktrees and private state whenever runs may still be active,
 including pending starts, existing run locks and interrupted or failed shutdown.
 Demo tests are disabled by default. These controls preserve task state; the host
 test execution and provider sandbox limitations above still apply.
+
+### Stopping a run on native Windows
+
+Since Step 15B.2 (November 25, 2026) the dashboard's Stop works on native
+Windows without the dashboard terminating anything itself. The run that
+holds the task owns the job object of each supervised agent call; the
+dashboard writes a stop request into the task's private folder, only for
+the run the page named (its random run ID), once it has verified that the
+run's marker and the task lock name the same live process instance (PID
+and start time: a recycled PID is never taken for it), that the task's
+agent calls are recorded and held by kill-on-close job objects owned by
+that run, and that no process file of the task says otherwise. The run
+checks that the request names its own task, run ID, PID and start time,
+refuses while any process it runs is held by no job object, and otherwise
+terminates only the job objects it holds and starts no further process:
+no agent call, continuation, retry, resume or request for tests. A stop
+counts as done only once each job is seen with no running process;
+otherwise it is shown unconfirmed and Step 09 holds the task at the next
+Resume. Nothing signals a PID from a request, enumerates processes or
+elevates. The API takes only the run ID and returns statuses and codes,
+never a PID, an identity or a launch record; it keeps the token, Host and
+Origin checks of every write. The request file is protected as the task's
+`state.json` is: a process of the same user can write it, which this
+feature does not defend against. `PATCHRONDO_DASHBOARD_STOP=0` restores
+the refusal of earlier versions. Since Step 15B.3 the request and the run's
+answer are written only into a plain `control` folder of the task (a link
+or a junction there is refused), only to a name made from a validated run
+ID; nothing removes a request, and a run reads only its own.
+
+### Task-lock recovery
+
+A lock is removed only by `--unlock` (never automatically), and only when
+`storage.check_lock` shows it provably stale: the run that took it shown
+gone (native Windows: no process with its number, or one with another start
+time; an access refusal or a missing start time is never enough) and every
+process recorded in the task's runs shown gone. An unreadable lock, a lock
+naming another task and an unreadable process file are never removed. The
+check and the removal hold a mutex shared by every `--unlock` of the task,
+and only the lock that was checked is removed. A job object of a supervised
+call carries a random name in the session's namespace so that the check can
+ask the job itself; another program of the same user could open it by that
+name, as it could already change the task's files. Removing a lock never
+settles an agent call: the next run still reconciles it, or pauses.
 
 ## Reporting a vulnerability
 

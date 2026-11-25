@@ -51,7 +51,7 @@ MARKER = "launch.json"   # in the attempt's own folder; never shown in the Logs 
 VERSION = 1
 PREPARED, LAUNCHING, STARTED, ENDED = "prepared", "launching", "started", "ended"
 STAGES = (PREPARED, LAUNCHING, STARTED, ENDED)
-_PROCESS_FIELDS = ("pid", "start", "tree", "kill_on_close", "owner_pid", "owner_start")
+_PROCESS_FIELDS = ("pid", "start", "tree", "kill_on_close", "owner_pid", "owner_start", "job", "job_session")
 
 
 class Finding(StrEnum):
@@ -84,6 +84,10 @@ WORDS = {
     "process_unknown": "the system did not say whether its CLI's process is running",
     "descendants_unknown": "nothing held what its CLI started (no process group, no job object), so it may still run",
     "owner_unknown": "the system did not say whether the run that held its job object has ended",
+    "job_empty": "its CLI's process is gone, and the job object that held it was asked and has no process left",
+    "job_running": "a process of the job object that held its CLI is still running",
+    "job_unknown": "the system did not say whether the job object that held its CLI still holds a process",
+    "job_other_session": "the job object that held its CLI lives in another session, where it cannot be looked up",
     "group_unknown": "the system did not say whether its process group still has members",
     "folder_unreadable": "its folder could not be read",
     "folder_not_plain": "its folder is not a plain folder (a link, a junction or a file)",
@@ -93,7 +97,7 @@ WORDS = {
     "stage_contradicts_status": "its launch record contradicts the saved status of the attempt",
     "process_file_unreadable": "a process file in its folder cannot be read",
 }
-ALIVE_CODES = frozenset({"process_running", "group_running", "owner_running"})
+ALIVE_CODES = frozenset({"process_running", "group_running", "owner_running", "job_running"})
 
 
 class Unreadable(ValueError):

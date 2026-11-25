@@ -785,8 +785,14 @@ def _actions(state: dict, record: execution.ExecutionRecord | None, runtime: Map
                   else f"A Resume would pause before any agent call: {refuses}" if refuses else None)
         found.append(_action("resume", "Run" if status == "ready" else "Resume", can and not waits and not refuses,
                              "dashboard:run", reason, calls_agents=True))
+        # Step 15B.2: on native Windows the backend's reason, the run a stop would name and where a stop stands.
+        stop = runtime.get("stop") if isinstance(runtime.get("stop"), Mapping) else {}
+        shown = stop.get("status") if isinstance(stop.get("status"), Mapping) else None
         found.append(_action("stop", "Stop the run", bool(runtime.get("can_stop")), "dashboard:stop",
-                             "Only a live run on POSIX can be stopped from the dashboard"))
+                             stop.get("explanation") or "Only a live run on POSIX can be stopped from the dashboard",
+                             stop_via=stop.get("via"), run_id=stop.get("run_id"), stop_code=stop.get("why"),
+                             stop_status=None if shown is None else
+                             {key: shown.get(key) for key in ("status", "code", "message", "acknowledged")}))
     uncertain = record.step.uncertain if record is not None and record.step is not None else None
     if uncertain is not None and task:
         found.append(_action("diagnose_attempt", f"Diagnose {uncertain.attempt_id}", True, "cli",

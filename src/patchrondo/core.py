@@ -18,7 +18,7 @@ import uuid
 from .commands import split_command
 from .storage import private_dir, save_json, read_json, atomic_text, now, TaskLock
 from .gitops import FingerprintError, repo_root, create_worktree, changes, stat, fingerprint
-from .process import GROUP, JOB, KILL_REFUSED, execute, short_log, stop_refused, with_refusal
+from .process import GROUP, JOB, KILL_REFUSED, Stopped, check_stop, execute, run_id, short_log, stop_refused, with_refusal
 from .providers import OfficialCLI, AgentFailure
 from .environment import Manager as EnvironmentManager, VERSION as ENVIRONMENT_VERSION, enabled as environment_enabled
 from . import acceptance as criteria, activity, agents, capabilities, evidence, findings, history, providers, rag, recovery
@@ -1307,7 +1307,11 @@ def _attempt(adapter, path: Path, state: dict, role: str, prompt: str, workspace
     request for tests, keeps the session it reported (`_captures`): its ID
     in the attempt's launch record, its reference in the record. `live`
     says whether real CLIs are called (`_callers`).
+
+    A run asked to stop (Step 15B.2) starts no call: `check_stop` raises
+    `Stopped` here, before an attempt is admitted, saved or charged.
     """
+    check_stop()
     if record is None:
         reply = _invoke(adapter, path, state, role, prompt, workspace, run_dir, settings)
         return reply, run_dir, accept(reply) if accept is not None else None
@@ -2244,6 +2248,8 @@ def _failure(exc: BaseException, state: dict, at: datetime) -> dict:
         error["integrity"] = exc.integrity.brief()  # what keeps the adaptive record from being relied on: codes only
     if isinstance(exc, ExecutionUnbound) and exc.lost is not None:
         error["integrity"] = exc.lost.brief()  # Step 15B.1: what showed that the missing record existed: codes and IDs
+    if isinstance(exc, Stopped):
+        error["stop"] = exc.brief()  # Step 15B.2: stopped from the dashboard; the run and request IDs, never a PID
     provider = getattr(exc, "provider", None)
     if kind == "quota":
         provider = provider or state["developer" if state["phase"] == "develop" else "reviewer"]
@@ -2565,7 +2571,8 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                 _report(path, state)
             return state
         # 'running' after process death is recoverable from the last checkpoint.
-        _event(state, "run_started", previous_status=state["status"])
+        # Step 15B.2: the run's stop channel, when it has one: what a stop request names (`control.py`).
+        _event(state, "run_started", previous_status=state["status"], **({"run": run_id()} if run_id() else {}))
         state["status"] = "running"
         state["last_error"] = None  # historical failures remain in the event journal
         _save(path, state)
@@ -2736,7 +2743,8 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                    **({"gate": gate.brief_of(state["gate"])} if held else {}),
                    **({"budget": state["last_error"]["budget"]} if "budget" in state["last_error"] else {}),
                    **({"adaptive": state["last_error"]["adaptive"]} if "adaptive" in state["last_error"] else {}),
-                   **({"integrity": state["last_error"]["integrity"]} if "integrity" in state["last_error"] else {}))
+                   **({"integrity": state["last_error"]["integrity"]} if "integrity" in state["last_error"] else {}),
+                   **({"stop": state["last_error"]["stop"]} if "stop" in state["last_error"] else {}))
             # The retry plan is saved with the pause, before the lock is released. A retry no budget could take is
             # never planned: the refusal of the step's next call is read from the record as this failure left it.
             try:
@@ -2926,7 +2934,7 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
                     raise AgentFailure("This task is governed by Adaptive Execution, and its record has no developer "
                                        "step of this iteration to charge a request for tests to. Nothing was started.",
                                        "configuration", provider=provider)
-            _event(state, "test_draft_started", **_configured(settings))
+            _event(state, "test_draft_started", **_configured(settings), **({"run": run_id()} if run_id() else {}))
             _save(path, state)
             if manager is not None:  # before the agent, as before any provider call
                 _environment(manager, home, path, state, cfg, live=live)
@@ -2960,11 +2968,12 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
         except (AgentFailure, KeyboardInterrupt, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             kind = str(getattr(exc, "kind", "interrupted" if isinstance(exc, KeyboardInterrupt) else "system_error"))
             draft.update(status="failed", finished_at=now(), kind=kind,
-                         message=activity.clip(activity.redact(str(exc) or "Interrupted by the user"), 300))
+                         message=activity.clip(activity.redact(str(exc) or "Interrupted by the user"), 300),
+                         **({"stop": exc.brief()} if isinstance(exc, Stopped) else {}))
             last = _attempt_of_draft(state)
             if last is not None and first is not None and last.number >= first and "transcripts" not in draft:
                 draft["transcripts"] = _folder_of(last)  # the folder its attempt names, made or not
-            _event(state, "test_draft_failed", kind=kind)
+            _event(state, "test_draft_failed", kind=kind, **({"stop": exc.brief()} if isinstance(exc, Stopped) else {}))
         state["test_draft"] = draft
         state["last_error"] = error  # still waiting for the same consent
         _save(path, state)

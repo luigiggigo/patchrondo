@@ -13,8 +13,8 @@ import { href } from "../router.js";
 import { rondoFace } from "../rondo.js";
 import { state } from "../store.js";
 import { BUDGET_SCOPES, BUDGET_STATES, BUDGET_UNITS, CALL_OUTCOMES, COURSES, ERRORS, EXECUTION_MODES, EXECUTION_PROFILES, LIFECYCLE,
-  NOT_CONTINUED, PAUSE_REASONS, PROCESS_STATES, RECONCILIATION, RECORD_EVIDENCE, RESUME_REASONS, SIGNALS, TERMINATIONS, WINDOW_CAUSES,
-  agentName } from "../tasks.js";
+  NOT_CONTINUED, PAUSE_REASONS, PROCESS_STATES, RECONCILIATION, RECORD_EVIDENCE, RESUME_REASONS, SIGNALS, STOP_CODES, STOP_STATUSES, TERMINATIONS,
+  WINDOW_CAUSES, agentName } from "../tasks.js";
 import { agentChip, badge, busy, button, callout, copyButton, loadingBlock, toast, toastError } from "../ui.js";
 
 const POLL_ACTIVE = 4000;            // fallback while a run is verified active; a change the dashboard hears of comes sooner
@@ -375,6 +375,18 @@ function blockerCard(view, task) {
 
 // --- Actions -------------------------------------------------------------------------------------------------------
 
+// A requested stop (Step 15B.2): a simple sentence first, the status and reason codes only in the details.
+function stopStatus(shown) {
+  const known = STOP_STATUSES[shown.status];
+  return h("div", { class: `vc-action ec-stop tone-${known.tone}`, "data-stop": shown.status, role: "status" },
+    h("div", { class: "grow" }, h("div", { class: "vc-action-label" }, known.label),
+      h("div", { class: "muted" }, shown.message || STOP_CODES[shown.code] || ""),
+      h("details", { class: "technical" }, h("summary", {}, "Technical details"),
+        h("div", { class: "faint" }, `${STOP_CODES[shown.code] || humanize(shown.code || "unknown")} (`, h("code", {}, shown.status), " · ",
+          h("code", {}, shown.code || "unknown"), ")"))),
+    badge(known.label, known.tone, { iconName: shown.status === "STOPPED" ? "check" : shown.status === "STOP_REQUESTED" ? "stop" : "alert" }));
+}
+
 function actionsCard(view, task, ctx) {
   const rows = [];
   const unavailable = [];
@@ -393,11 +405,23 @@ function actionsCard(view, task, ctx) {
           h("div", { class: "row wrap vc-action-meta" }, badge("Calls the agents · uses plan quota", "warn", { iconName: "bolt" }),
             integrity ? badge("Integrity problem: read it first", "danger", { iconName: "alert" }) : null)), control));
     } else if (action.kind === "stop") {
+      // Step 15B.2: where a requested stop stands, as the backend says it; the code only in the details.
+      const shown = action.stop_status;
+      if (shown && STOP_STATUSES[shown.status]) rows.push(stopStatus(shown));
       if (!task?.runtime?.active) continue;
       if (action.available) {
         const control = button("Stop the run…", { iconName: "stop", attrs: { "data-action": "stop" }, onClick: () => ctx.stop(control) });
         rows.push(h("div", { class: "vc-action" }, h("div", { class: "grow" }, h("div", { class: "vc-action-label" }, "Stop the run"),
-          h("div", { class: "muted" }, "Interrupts the run like Ctrl+C in its terminal; the task pauses at its last checkpoint.")), control));
+          h("div", { class: "muted" }, action.stop_via === "control"
+            ? "The run ends its current call and everything it started, then pauses at its last checkpoint; no other call starts."
+            : "Interrupts the run like Ctrl+C in its terminal; the task pauses at its last checkpoint.")), control));
+      } else if (shown?.status === "STOP_REQUESTED") {
+        continue;  // the stop's own row says it
+      } else if (action.stop_via === "control") {
+        rows.push(h("div", { class: "vc-action ec-no-stop" }, h("div", { class: "grow" }, h("div", { class: "vc-action-label" }, "Stop the run: not available here"),
+          h("div", { class: "muted" }, `${action.why || "The backend offers no stop for this run"}.`),
+          action.stop_code ? h("details", { class: "technical" }, h("summary", {}, "Technical details"),
+            h("div", { class: "faint" }, `${STOP_CODES[action.stop_code] || humanize(action.stop_code)} (`, h("code", {}, action.stop_code), ")")) : null)));
       } else {
         // Shown, not hidden: while a run works, why it cannot be stopped from here is what a person looks for.
         rows.push(h("div", { class: "vc-action ec-no-stop" }, h("div", { class: "grow" }, h("div", { class: "vc-action-label" }, "Stop the run: not available here"),
@@ -795,7 +819,8 @@ export function executionPanel(feed, { openLog, run, stop }) {
       return;
     }
     if (!task) return;
-    const runtime = [task.runtime?.active, task.runtime?.activity, task.runtime?.can_start];
+    const runtime = [task.runtime?.active, task.runtime?.activity, task.runtime?.can_start, task.runtime?.can_stop,
+      task.runtime?.stop?.run_id, task.runtime?.stop?.status?.status, task.runtime?.stop?.status?.code];
     memo(parts.note, [feed.failure?.message, feed.failure?.status], () => freshness(feed));
     memo(parts.integrity, [view.integrity, view.record], () => integrityBlock(view));
     memo(parts.overview, [view.revision, runtime, task.developer, task.reviewer], () => overviewCard(view, task));

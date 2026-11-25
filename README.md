@@ -90,7 +90,12 @@ settings in Settings (Steps 13-14; see the [roadmap](docs/ROADMAP.md)). A task
 whose saved count of iterations without progress is missing or does not match
 its other records pauses before any agent call instead of counting from zero
 (Step 15A), and so does a recorded task whose execution record is missing,
-instead of running without its budget (Step 15B.1).
+instead of running without its budget (Step 15B.1). On native Windows the
+dashboard's Stop asks the run to end its agent and everything that agent
+started, and shows the stop as done only once that is confirmed (Step 15B.2).
+`--unlock` releases a lock left by a lost run there too, once the run and
+every process it recorded are shown gone, and a run that is ending is shown
+as such, not as starting (Step 15B.3).
 The separate 0.35 Evidence Engine proposal already has a verification runner,
 provenance and invalidation, the acceptance gate, and a **Verification Center** with **evidence bundles** in
 the source; it is not that next phase. The Verification tab of a task says

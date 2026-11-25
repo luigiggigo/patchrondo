@@ -35,7 +35,7 @@ export default function mount(root, route, ctx) {
           h("dt", {}, "Stop a run from here"), yes(platform.stop_supported, platform.stop_supported ? "Sends an interrupt, like Ctrl+C in the run's terminal."
             : "Native Windows cannot deliver an interrupt to a detached run safely. Use Ctrl+C in its terminal, or WSL2."),
           h("dt", {}, "Release a stale lock"), yes(platform.unlock_supported, platform.unlock_supported ? "After the engine confirms that every recorded process is gone."
-            : "On native Windows the engine cannot verify the agents' child processes, so a stale lock is removed by hand."),
+            : "From a terminal with --unlock: the engine removes the lock only after showing that the run and every process it recorded have ended. The dashboard shows what it found."),
           h("dt", {}, "Process verification"), h("dd", {}, "Running and waiting processes are confirmed by process ID and start time. When that is not possible the interface says “unverified” instead of guessing.")))),
       h("section", { class: "section card" }, h("div", { class: "card-head" }, h("h2", {}, "Keyboard")),
         h("div", { class: "card-body" }, h("dl", { class: "kv" },

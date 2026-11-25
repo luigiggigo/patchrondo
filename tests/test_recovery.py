@@ -764,7 +764,8 @@ class SupervisorTests(RecoveryCase):
             alive = _alive(DEAD_PID)
         self.assertTrue(alive)
         with patch("patchrondo.storage._alive", return_value=alive):
-            with self.assertRaisesRegex(RuntimeError, "still active"):
+            # Native Windows (Step 15B.3): a lock without the start time of its run is never removed, whatever its PID.
+            with self.assertRaisesRegex(RuntimeError, "METADATA_UNREADABLE" if os.name == "nt" else "still active"):
                 with TaskLock(path, force=True):
                     pass
         self.assertTrue((path / ".run.lock").exists())

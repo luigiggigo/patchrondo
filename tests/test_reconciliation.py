@@ -28,6 +28,7 @@ import test_attempts  # noqa: E402  (as a module: its test classes are not colle
 from test_attempts import PID, Crash  # noqa: E402
 from test_auto_continuation import ADAPTIVE, BRIEF, ContinuationCase  # noqa: E402
 from test_budgets import narrowed  # noqa: E402
+from support import stale_lock  # noqa: E402
 
 from patchrondo import app, bundle, cli, core, execution, procinfo, process, reconciliation, runfiles  # noqa: E402
 from patchrondo.core import release_attempt  # noqa: E402
@@ -147,7 +148,7 @@ class HeldTests(ReconciliationCase):
             self.assertNotIn("--confirm-stopped", state["last_error"]["message"])  # nothing to release while it runs
             with self.assertRaisesRegex(RuntimeError, "may still be running"):
                 release_attempt(self.home, task_id, "CX-0001", confirm=True)
-            save_json(path / ".run.lock", {"pid": -1})  # a lock left by the lost run
+            save_json(path / ".run.lock", stale_lock())  # a lock left by the lost run
             with self.assertRaisesRegex(RuntimeError, "still active"):
                 with TaskLock(path, force=True):
                     pass

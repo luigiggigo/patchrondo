@@ -33,6 +33,22 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertIn(".patchrondo", findings[0])
 
+    def test_flags_the_private_metadata_of_runs(self):
+        """Launch records, attached markers, stop requests and lock files of a run (Step 15B.3): never published."""
+        private = ("runs/iteration-001/develop/attempt-001/launch.json", "runs/iteration-001/test-draft-01/launch.json",
+                   "attached/4242.json", "control/stop-R-0123456789abcdef.json",
+                   "control/stop-R-0123456789abcdef.answer.json", ".run.lock.lock", ".run.lock", "state.json",
+                   "runs/iteration-001/developer.active-process.json")
+        public = (".vscode/launch.json", "docs/attached/notes.json", "control/stop.json", "attempt-1/launch.json")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in (*private, *public):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("{}", encoding="utf-8")
+            _, findings = publication.scan(root)
+        flagged = sorted(item.split(":")[0].replace("\\", "/") for item in findings)
+        self.assertEqual(flagged, sorted(private))
+
 
 if __name__ == "__main__":
     unittest.main()

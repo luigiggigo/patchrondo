@@ -1967,6 +1967,152 @@ already showed `EXECUTION_RECORD_MISSING` while the Resume started agents.
   `execution` scenario. 14 new mutation protections (`record:`), two
   earlier ones pointed at the new code (616 in all).
 
+### Adaptive Execution: the dashboard's Stop on native Windows — November 25, 2026
+
+Phase 2.5, Release Hardening (the user's Step 15B.2). Before, Stop was
+refused on native Windows: the dashboard interrupts a run with SIGINT on
+POSIX, but a run it started on Windows is detached (no Ctrl+C reaches it),
+and since Step 09 the job object that holds each supervised agent call is
+owned by the run, not by the dashboard. Only Ctrl+C in a run's own terminal
+could stop it.
+
+- **A request the run carries out itself** (`control.py`). A run on native
+  Windows draws a random run ID, names it in its attached marker and in
+  `run_started` / `test_draft_started` (`run`), and a thread of the run
+  (`control.Watcher`) watches `<task>/control/stop-<run ID>.json`. The
+  dashboard writes that file once, atomically, only for the run the page
+  named, after checking that the marker's process is alive with the start
+  time it recorded (a recycled PID is never it), that the task lock names
+  the same process instance (or that the run waits for a planned retry),
+  that a working task has an execution record, and that every process file
+  of the task names a kill-on-close job object owned by that run. The run
+  refuses a request that does not name its task, run ID, PID and start
+  time.
+- **Only what the run holds is terminated, and nothing starts afterwards**
+  (`process.request_stop`, `Stopped`). Refused while a process held by no
+  job object runs; otherwise the run's job objects are terminated, and the
+  call's own thread confirms the end only once its job is seen empty
+  (otherwise the stop is unconfirmed and the attempt `UNVERIFIED`, held by
+  Step 09). No process starts after an accepted stop (`_spawn`,
+  `_register`, a suspended process never resumed), no attempt is admitted
+  (`core._attempt`): no automatic continuation, native or checkpoint
+  resume, retry or request for tests. The wait for a planned retry ends at
+  once and is not started again. The pause is the existing `interrupted`
+  with `last_error.stop` and the `task_paused` detail `stop`; the attempt
+  keeps its single charge, no answer is used, nothing is approved.
+- **Where a stop stands.** The run answers in
+  `stop-<run ID>.answer.json` (accepted or refused, then stopped,
+  unconfirmed or finished before the stop); `control.status` shows
+  `STOP_REQUESTED`, `STOPPED`, `STOP_UNCONFIRMED`, `STOP_REFUSED` or
+  `ALREADY_STOPPED`, never stopped while the record holds the call as
+  uncertain or when the run ended without its final answer.
+- **API and page.** `POST …/stop` takes `run_id` only; `202` with the
+  status while a stop is on its way, `200` once it stands, `409`
+  `stop_refused` with a `reason` code otherwise (stale page, unnamed run,
+  unsupervised task, a call no job holds, an unverified run, …). The
+  runtime's `stop` and the execution report's `stop` action carry the same
+  status, code and run ID, never a PID or an identity. The header and the
+  Execution Center confirm first, refuse a second press while one is
+  pending, show *Stopping…* until the backend says otherwise, the backend's
+  sentence for each outcome and the codes under *Technical details*. POSIX
+  behavior is unchanged; `PATCHRONDO_DASHBOARD_STOP=0` restores the refusal
+  on native Windows.
+- Not offered: a working task without an execution record (its agent calls
+  are held by no job object), a call whose job could not be made, a run of
+  an earlier version, a lock or marker that cannot be verified. Real Claude
+  Code and Codex have not been stopped this way (no authorized real call).
+- Tests: `tests/test_dashboard_stop.py` (41, of which 5 need a job object:
+  real process trees with a child and a heartbeat grandchild and an
+  unrelated heartbeat that goes on, a slow start, a natural end at the same
+  moment, repeated requests, a call no job holds, termination refused, a
+  job that cannot report its processes; the run's and the dashboard's
+  checks; the engine at each boundary; a real `patchrondo run` started and
+  stopped by the dashboard in another process). `tests/test_ui.py` now
+  expects a run without a stop channel to be refused with its reason. The
+  `stop` scenario of `tools/ui_e2e.py` stops a real run from the page with
+  the keyboard and on a phone-sized window; the `recovery` scenario now
+  stops a waiting run on native Windows too, and the `execution` scenario
+  expects Stop offered. 21 new mutation protections (`stop:`), one earlier
+  one pointed at the new code (637 in all).
+
+### Adaptive Execution: task-lock recovery on native Windows, the status of an ending run, and process numbers kept from the page — November 25, 2026
+
+Phase 2.5, Release Hardening (the user's Step 15B.3). Before, `--unlock`
+could never release a lock on native Windows (a PID was always taken for
+alive there), yet a lock that could not be read was removed on every
+system, also one a live run was still writing; two `--unlock` at once could
+each remove "the stale lock", the second one the lock the first had just
+taken; a run that had released the lock and was about to exit was shown
+"Starting"; and the end of the run that held a job object was taken for the
+end of the job, which a handle kept open elsewhere would contradict. The
+dashboard also received process numbers (the runtime's lock and processes,
+the POSIX Stop answer, the start answer, the `recovery_wait_started`
+event).
+
+- **One read-only rule for a lock left behind** (`storage.check_lock`,
+  `LockCheck`). Verdicts: `ACTIVE_RUN`, `VERIFIED_ENDED`, `ORPHANED_LOCK`
+  (the run is gone, nothing recorded runs, and the task was in the middle of
+  a run: the next run reconciles the call before any agent),
+  `IDENTITY_MISMATCH` (the lock's number belongs to another program now),
+  `PROCESS_TREE_UNCERTAIN` and `METADATA_UNREADABLE`. Only the first three
+  of those that say the run is gone are removable. The run is gone on
+  native Windows only when the system has no process with its number or the
+  process with that number has another start time (`procinfo.state`); an
+  access refusal is not an answer, and a lock without the start time of its
+  run is never removed there. POSIX keeps the rule of earlier versions for
+  the runner. Every process file of the task's runs must be shown gone, as
+  before. An unreadable lock, one naming another task and an unreadable
+  process file are `METADATA_UNREADABLE` on every system: never removed
+  (on POSIX an unreadable lock was removed before; see below).
+- **`--unlock` removes only the lock it checked, one at a time.** The check
+  runs under a mutex shared by every `--unlock` of the task
+  (`.run.lock.lock`), and the lock is removed only if its bytes are still
+  those that were checked; otherwise `LockBusy`. A refusal is
+  `UnlockRefused`, whose message is the diagnosis: which run the lock names
+  (its run ID since this step), what is known of it, each recorded process
+  file (a path inside the task, never a number) and what to do. Nothing
+  removes a lock automatically; the dashboard still offers no unlock on
+  native Windows and shows the diagnosis instead, with the command.
+- **The lock is created whole**: written to a temporary file and linked
+  (POSIX) or renamed (native Windows) into place, so no reader sees it
+  empty. It names its task and, on native Windows, the run ID. A filesystem
+  without links falls back to the earlier exclusive create. This is why an
+  unreadable lock now means corruption, and is no longer removed.
+- **The job object of a supervised call has a name** (`Local\PatchRondo-job-`
+  and 32 random hex digits, refused if it already exists), recorded with
+  the session in the process file and the launch record (`job`,
+  `job_session`). Once the run that held it is not shown running,
+  `procinfo.tree_state` asks the job itself (`procinfo.job_state`): a name
+  that no longer opens means its last handle closed and the system stopped
+  everything in it (`job_closed`); a job that still opens answers how many
+  processes still run in it (`job_empty`, `job_running`); another session
+  or an unknown answer is `UNKNOWN`. Records of earlier versions keep the
+  earlier rule. A real Windows test keeps a handle open while the run is
+  killed: the tree goes on, the check says `job_running` and keeps the
+  lock, where the earlier rule said `job_closed`.
+- **A run that is ending is shown as such.** A run notes in its attached
+  marker when it takes and releases the lock (`storage._note`);
+  `runinfo.runtime` shows a live run that released it as `exiting`
+  ("Run ending"), never "Starting", refuses a second start beside it, and
+  the Stop says `run_ending` (a request from the page that named it is
+  answered as finished, not refused). "Stopped" still needs the run's final
+  answer.
+- **No process number for the page.** The runtime holds no PID (the lock
+  gives its run ID; `unverified` is a count), the POSIX Stop answers with
+  how many runs it interrupted, the start answer names no process, new
+  `recovery_wait_started` events no longer record the waiting process's
+  PID, and saved events that did are sent without it (`state.json` keeps
+  them). The stop request is written only into a plain `control` folder
+  (no link or junction), by the dashboard and by the run's answers.
+- Tests: `tests/test_lock_recovery.py` (52; 6 need native Windows: the
+  named job, a duplicated handle and a run inside an outer job with real
+  processes, an access refusal, the Windows Stop answer; 2 need POSIX). `tests/test_runinfo.py`,
+  `tests/test_ui.py` and `tests/test_recovery.py` now expect the shapes
+  and the Windows rule above. The `stop` scenario of `tools/ui_e2e.py`
+  shows an ending run as "Run ending" without Stop or process number. 29
+  new mutation protections (`lock:`, `status:`, `privacy:`, two `stop:`),
+  two earlier ones pointed at the new code (666 in all).
+
 ### Documentation alignment — October 17, 2026
 
 - Group Phase 1 under 0.3.0 in development, preserving all dated entries,

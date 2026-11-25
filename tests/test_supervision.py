@@ -28,7 +28,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from support import ScriptedCLI  # noqa: E402
+from support import ScriptedCLI, stale_lock  # noqa: E402
 from test_auto_continuation import ContinuationCase  # noqa: E402
 
 import patchrondo  # noqa: E402
@@ -311,7 +311,7 @@ class WindowsJobTests(TreeCase):
         runs = self.folder / "task" / "runs" / "iteration-001"
         runs.mkdir(parents=True)
         save_json(runs / "developer.active-process.json", recorded)
-        save_json(self.folder / "task" / ".run.lock", {"pid": -1})
+        save_json(self.folder / "task" / ".run.lock", stale_lock())
         with self.assertRaisesRegex(RuntimeError, "still active"):
             with TaskLock(self.folder / "task", force=True):
                 pass
@@ -352,7 +352,7 @@ class PosixGroupTests(TreeCase):
         runs = self.folder / "task" / "runs" / "iteration-001"
         runs.mkdir(parents=True)
         save_json(runs / "developer.active-process.json", {"pid": leader.pid})
-        save_json(self.folder / "task" / ".run.lock", {"pid": -1})
+        save_json(self.folder / "task" / ".run.lock", stale_lock())
         with self.assertRaisesRegex(RuntimeError, "still active"):
             with TaskLock(self.folder / "task", force=True):
                 pass

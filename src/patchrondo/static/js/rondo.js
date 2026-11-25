@@ -72,6 +72,7 @@ export function taskMessage(task, state) {
       : `All patched up! ${rev} approved and the tests passed.` };
     case "blocked": return { mood: "error", text: "I'm stuck on this one. The review explains why; a new task is the way forward." };
     case "starting": return { mood: "working", text: "Starting the run…" };
+    case "exiting": return { mood: "working", text: "The run has finished its work and is ending…" };
     case "running": {
       const prepare = preparation(task);
       if (prepare.state === "checking") {
@@ -84,7 +85,7 @@ export function taskMessage(task, state) {
       return { mood: "working", text: `${phaseSentence(task)} · iteration ${task.iteration}.` };
     }
     case "running_unverified":
-      return { mood: "attention", text: `The task is locked by a run${lock?.pid ? ` (PID ${lock.pid})` : ""}, but this computer cannot confirm that it is still alive.` };
+      return { mood: "attention", text: `The task is locked by a run${lock?.run_id ? ` (${lock.run_id})` : ""}, but this computer cannot confirm that it is still alive.` };
     case "waiting_retry":
       return { mood: "waiting", text: `${agentName(plan?.provider)} is at its usage limit. A PatchRondo process is waiting and will retry ${ago(plan?.resume_at)} (${fullDate(plan?.resume_at)}), as long as it keeps running.` };
     case "plan_only":

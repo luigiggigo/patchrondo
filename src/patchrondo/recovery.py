@@ -22,11 +22,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import math
-import os
 from pathlib import Path
 import time
 
-from . import history
+from . import history, process
 from .storage import LockBusy, TaskLock, now, read_json, save_json
 
 DEFAULTS = {"enabled": False, "quota_only": True, "max_consecutive_retries": 3,
@@ -337,7 +336,7 @@ def _record_wait(path: Path, resume_at: str) -> None:
             section = _section(state)
             if state.get("status") == "paused" and section is not None \
                     and section.get("status") == "scheduled" and section.get("resume_at") == resume_at:
-                _audit(state, "recovery_wait_started", resume_at=resume_at, supervisor_pid=os.getpid())
+                _audit(state, "recovery_wait_started", resume_at=resume_at)  # no process number (Step 15B.3)
                 state["updated_at"] = now()
                 save_json(path / "state.json", state)
     except LockBusy:
@@ -353,12 +352,14 @@ def _wait(path: Path, resume_at: datetime, expected: tuple, clock, sleep) -> Non
 
 
 def supervise(home: Path, task_id: str, *, adapter=None, force_unlock: bool = False,
-              auto_resume: bool | None = None, clock=utcnow, sleep=time.sleep, notify=None,
+              auto_resume: bool | None = None, clock=utcnow, sleep=process.stop_sleep, notify=None,
               agents_root: Path | None = None) -> dict:
     """Run a task and, while recovery is active, wait for and perform its planned retries.
 
     This is a foreground loop, not a service: when it ends or is interrupted,
     the plan stays in `state.json` and nothing retries until a new run starts.
+    Its default `sleep` ends at once when the run is asked to stop from the
+    dashboard (`process.stop_sleep`, Step 15B.2); without a stop it is `time.sleep`.
     """
     from .core import run_task, task_config, task_dir
 
@@ -385,6 +386,11 @@ def supervise(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fa
                 "the process, then resume manually (use --unlock only after confirming it exited)") from exc
         section = _section(state)
         if state["status"] != "paused" or section is None or section.get("status") != "scheduled":
+            return state
+        if process.stop_requested() is not None:
+            # Step 15B.2: the run was asked to stop. The plan stays saved; nothing waits for it or retries.
+            notify(f"Stopped from the dashboard. The plan to retry at {section.get('resume_at')} stays saved, but "
+                   "nothing is waiting for it now.")
             return state
         resume_at = parse_time(section.get("resume_at"))
         if resume_at is None:

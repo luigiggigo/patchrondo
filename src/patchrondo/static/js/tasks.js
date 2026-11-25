@@ -9,6 +9,7 @@ export const agentName = (name) => AGENTS[name] || name || "Unknown";
 export const ACTIVITY = {
   ready: { label: "Ready", tone: "neutral", icon: "play", group: "ready" },
   starting: { label: "Starting", tone: "accent", icon: "bolt", live: true, group: "active" },
+  exiting: { label: "Run ending", tone: "accent", icon: "bolt", group: "active" },
   running: { label: "Running", tone: "accent", icon: "bolt", live: true, group: "active" },
   running_unverified: { label: "Running · unverified", tone: "accent", icon: "bolt", group: "active" },
   waiting_retry: { label: "Waiting to retry", tone: "wait", icon: "clock", live: true, group: "active" },
@@ -351,7 +352,7 @@ export function describeEvent(event, task) {
     case "recovery_scheduled":
       return { text: `Retry ${event.attempt ?? ""} planned for ${fullDate(event.resume_at)}`.replace("  ", " "), tone: "wait", icon: "clock",
                detail: event.source === "provider_reset" ? "from the provider's reset time" : "exponential backoff" };
-    case "recovery_wait_started": return { text: "A process started waiting for the planned retry", tone: "wait", icon: "clock", detail: event.supervisor_pid ? `PID ${event.supervisor_pid}` : null };
+    case "recovery_wait_started": return { text: "A process started waiting for the planned retry", tone: "wait", icon: "clock", detail: null };
     case "recovery_retry_started": return { text: `Automatic retry ${event.attempt ?? ""} started`.replace("  ", " "), tone: "accent", icon: "repeat" };
     case "recovery_completed": return { text: "The retry made progress; recovery finished", tone: "ok", icon: "check" };
     case "recovery_stopped": return { text: `Automatic recovery ended: ${stopReason(event.reason).toLowerCase()}`, tone: "warn", icon: "pause" };
@@ -547,6 +548,52 @@ export const RECORD_EVIDENCE = {
   attempt_folders: "the task's runs hold attempt folders",
   draft_launch_records: "the task's runs hold the launch record of a recorded request for tests",
   runs_unreadable: "the task's runs could not be looked at",
+};
+// Step 15B.2: where a stop of the run stands (`control.STATUSES`)…
+export const STOP_STATUSES = {
+  STOP_REQUESTED: { label: "Stopping", tone: "accent" }, STOPPED: { label: "Stopped", tone: "ok" },
+  STOP_UNCONFIRMED: { label: "Stop not confirmed", tone: "danger" }, STOP_REFUSED: { label: "Stop refused", tone: "warn" },
+  ALREADY_STOPPED: { label: "The run had already ended", tone: "neutral" },
+};
+// …and why a stop is not offered, why it was refused, or how it went (`control.WHY` and `control.OUTCOME`).
+export const STOP_CODES = {
+  switched_off: "stopping from the dashboard is switched off", no_active_run: "no run of this task is active",
+  no_control_channel: "the run has no stop channel: press Ctrl+C in its terminal", runner_unverified: "the run holding the task could not be verified",
+  run_starting: "the run is starting", not_supervised: "this task's agent calls are not held by a job object",
+  run_ending: "the run has finished its work and is ending", control_folder_unsafe: "the task's control folder is a link or a junction",
+  call_not_held: "a process of the run is held by no job object", owner_mismatch: "a process is held by another process than the run",
+  process_file_unreadable: "a process file cannot be read", stop_requested: "a stop was already requested",
+  run_not_named: "the request named no run", stale_run: "the page was showing another run", request_mismatch: "the run did not recognize the request",
+  no_answer: "the run has not read the request yet", accepted: "the run is ending its current call",
+  terminate_failed: "the system refused to terminate the call's job object", stopped: "its processes were shown ended",
+  tree_unconfirmed: "nothing showed that everything the call started has ended", runner_lost: "the run ended without saying how its stop ended",
+  state_running: "the run ended while the task still says it is running", state_unreadable: "the task's state could not be read",
+  finished: "the run reached its end before the stop arrived", unanswered: "the run ended without reading the request", run_ended: "the run had already ended",
+};
+// Step 15B.3: what `--unlock` would find about a lock left behind (`storage.check_lock`): its verdict, the run that
+// took it and each process recorded in its runs. Shown as the backend says; the page never decides from it.
+export const LOCK_VERDICTS = {
+  ACTIVE_RUN: { label: "Run still active", tone: "accent", text: "The run that holds the lock is running." },
+  VERIFIED_ENDED: { label: "Run ended", tone: "ok", text: "The run that took the lock has ended, and nothing it recorded is still running." },
+  ORPHANED_LOCK: { label: "Run ended mid-way", tone: "warn", text: "The run that took the lock has ended and nothing it recorded is still running. The task was in the middle of a run: the next run checks its last agent call before calling any agent." },
+  IDENTITY_MISMATCH: { label: "Run ended", tone: "ok", text: "The run that took the lock has ended: its process number now belongs to another program, and nothing it recorded is still running." },
+  PROCESS_TREE_UNCERTAIN: { label: "Processes may still run", tone: "danger", text: "The run that took the lock, or a process it recorded, may still be running, or the system did not say." },
+  METADATA_UNREADABLE: { label: "Cannot be verified", tone: "danger", text: "What identifies the run that took the lock, or a process it recorded, cannot be read or trusted. PatchRondo never removes such a lock." },
+};
+export const LOCK_RUNNERS = {
+  running: "the run is running", this_process: "this process holds the lock", ended: "the run is gone",
+  pid_reused: "the run is gone; its process number belongs to another program now", unverified: "the system did not say whether the run is running",
+  no_identity: "the lock records no start time of its run", unreadable: "the lock cannot be read", other_task: "the lock names another task",
+};
+export const LOCK_PROCESSES = {
+  process_gone: "gone", unreadable: "its process file cannot be read", process_running: "its process is running",
+  group_running: "a process of its group is running", group_unknown: "the system did not say whether its group has members",
+  group_gone: "gone, with its group", job_closed: "gone; its job object was closed", job_empty: "gone; its job object holds no process",
+  job_running: "a process of its job object is running", job_unknown: "the system did not say whether its job object holds a process",
+  job_other_session: "its job object is in another session", owner_running: "the run holding its job object is running",
+  owner_unknown: "the system did not say whether the run holding its job object has ended", no_identity: "named by a process number only",
+  process_unknown: "the system did not say whether it is running", descendants_unknown: "nothing held what it started",
+  no_process_id: "no process is named",
 };
 // Why native resume was not used for a continuation (`sessions.Unavailable`).
 export const RESUME_REASONS = {

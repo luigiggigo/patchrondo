@@ -24,7 +24,7 @@ from patchrondo.core import run_task
 from patchrondo.providers import OfficialCLI
 from patchrondo.storage import LockBusy, TaskLock, read_json, save_json
 
-from support import ScriptedCLI, ServerCase
+from support import ScriptedCLI, ServerCase, stale_lock
 from test_acceptance import GOOD, MO2, Agents, Case
 from test_bundle import CLOCK, entries
 from test_provenance import link_folder
@@ -179,14 +179,14 @@ class LockTests(Folder):
 
     def setUp(self):
         super().setUp()
-        save_json(self.task / ".run.lock", {"pid": -1})
+        save_json(self.task / ".run.lock", stale_lock())
 
     def unlock(self):
         with TaskLock(self.task, force=True):
             pass
 
     def refused(self, pattern="still active"):
-        save_json(self.task / ".run.lock", {"pid": -1})  # a lock left by a runner that is gone, for each check anew
+        save_json(self.task / ".run.lock", stale_lock())  # a lock left by a runner that is gone, for each check anew
         with self.assertRaisesRegex(RuntimeError, pattern):
             self.unlock()
         self.assertTrue((self.task / ".run.lock").exists())  # never removed while in doubt
@@ -316,7 +316,7 @@ class AdapterTests(Folder):
         while not (self.cli.reached("developer", "working") and (folder / "developer.active-process.json").exists()):
             self.assertLess(time.monotonic(), deadline, "the scripted CLI did not start")
             time.sleep(0.02)
-        save_json(self.task / ".run.lock", {"pid": -1})  # the runner that held it is gone
+        save_json(self.task / ".run.lock", stale_lock())  # the runner that held it is gone
         with self.assertRaisesRegex(RuntimeError, "still active"):
             with TaskLock(self.task, force=True):
                 pass

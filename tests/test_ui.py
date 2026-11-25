@@ -228,7 +228,8 @@ class BootstrapTests(ServerCase):
         self.assertEqual((data["projects"], data["tasks"], data["error"]), ([], [], None))
         self.assertEqual(data["settings"]["onboarding_completed"], False)
         self.assertEqual(data["about"]["version"], __version__)
-        self.assertEqual(data["about"]["platform"]["stop_supported"], os.name == "posix")
+        # POSIX signals the run; native Windows asks it through its stop channel (Step 15B.2) unless that is switched off.
+        self.assertEqual(data["about"]["platform"]["stop_supported"], os.name == "posix" or os.environ.get("PATCHRONDO_DASHBOARD_STOP") != "0")
         self.assertFalse(self.home.exists())
 
     def test_serve_starts_without_configuration_and_falls_back_to_a_free_port(self):
@@ -374,8 +375,8 @@ class ProjectTests(ServerCase):
                 response, data = self.delete(f"/api/projects/{project['id']}")
                 self.assertEqual((response.status, data["code"]), (409, "conflict"), data)
                 self.assertIn(task_id, data["error"])
-                self.assertIn(f"PID {os.getpid()}", data["error"])
-                self.assertIn(str(marker), data["error"])  # how to settle it is said, not guessed
+                self.assertNotIn(str(os.getpid()), data["error"])  # no process number in a dashboard answer (Step 15B.3)
+                self.assertIn(str(marker.parent), data["error"])  # how to settle it is said, not guessed
                 self.assertEqual(len(self.get("/api/snapshot")[1]["projects"]), 1)
         self.assertTrue(marker.exists())  # the interface never removes a marker it cannot verify
         marker.unlink()  # a person checked that the process is gone
@@ -796,7 +797,8 @@ class RunTests(ServerCase):
                 response, data = self.post(self.run_url, body)
                 self.assertEqual(response.status, 409, data)
                 self.assertIn("cannot verify", data["error"])
-                self.assertIn(f"PID {os.getpid()}", data["error"])
+                self.assertNotIn(str(os.getpid()), data["error"])
+                self.assertIn(str(marker.parent), data["error"])
             popen.assert_not_called()
             self.assertTrue(marker.exists())
             self.assertEqual(self.post(self.run_url, {"auto_resume": False})[0].status, 202)  # a deliberate manual run
@@ -941,14 +943,26 @@ class RealProcessTests(ServerCase):
         self.assertEqual((response.status, data["code"]), (409, "conflict"))
 
     @unittest.skipUnless(os.name == "nt", "native Windows only")
-    def test_stop_is_refused_with_an_explanation_on_native_windows(self):
+    def test_a_run_without_a_stop_channel_is_never_stopped_on_native_windows(self):
+        # The stand-in run holds the lock but offers no stop channel (as a run of an earlier version): Step 15B.2 asks
+        # only a run that does, and never signals a process by its PID.
         self.assertEqual(self.post(f"{self.base}/run")[0].status, 202)
         self.assertTrue(wait_for(lambda: (self.path / "holding").exists()))
-        self.assertFalse(self.activity()["can_stop"])
-        response, data = self.post(f"{self.base}/stop")
-        self.assertEqual(response.status, 409)
-        self.assertIn("not available on native Windows", data["error"])
+        runtime = self.activity()
+        self.assertFalse(runtime["can_stop"])
+        self.assertEqual((runtime["stop"]["via"], runtime["stop"]["why"], runtime["stop"]["run_id"]),
+                         ("control", "no_control_channel", None))
+        self.assertIn("Ctrl+C", runtime["stop"]["explanation"])
+        for body, reason in (({}, "run_not_named"), ({"run_id": "R-0123456789abcdef"}, "stale_run")):
+            response, data = self.post(f"{self.base}/stop", body)
+            self.assertEqual((response.status, data["code"], data["reason"]), (409, "stop_refused", reason), data)
+        self.assertEqual(self.post(f"{self.base}/stop", {"pid": 1})[0].status, 400)  # nothing names a process
+        with patch.dict(os.environ, {"PATCHRONDO_DASHBOARD_STOP": "0"}):
+            response, data = self.post(f"{self.base}/stop")
+            self.assertEqual(response.status, 409)
+            self.assertIn("not available on native Windows", data["error"])  # switched off: as before Step 15B.2
         self.assertFalse((self.path / "interrupted").exists())
+        self.assertFalse((self.path / "control").exists())
 
 
 class LiveTests(ServerCase):
