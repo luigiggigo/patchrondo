@@ -136,6 +136,11 @@ class ProcessStopTests(Clean, TreeCase):
         thread.start()
         return thread, out
 
+    def ours(self, proc: subprocess.Popen) -> bool:
+        """Whether `proc` is the test's own call. Without /proc (macOS) `procinfo.identity` asks `ps` through
+        `Popen.communicate` too, while the call is being held: a patched `communicate` must not stop the run there."""
+        return str(self.family) in proc.args
+
     def unrelated(self) -> Path:
         other = self.folder / "unrelated"
         other.mkdir()
@@ -182,7 +187,8 @@ class ProcessStopTests(Clean, TreeCase):
 
         def communicate(proc, *args, **kwargs):
             found = real(proc, *args, **kwargs)
-            process.request_stop(REQUEST)  # the stop arrives as the call's own end is seen
+            if self.ours(proc):
+                process.request_stop(REQUEST)  # the stop arrives as the call's own end is seen
             return found
 
         launch = process.Launch()
@@ -197,7 +203,8 @@ class ProcessStopTests(Clean, TreeCase):
 
         def communicate(proc, *args, **kwargs):
             found = real(proc, *args, **kwargs)
-            process.request_stop(REQUEST)
+            if self.ours(proc):
+                process.request_stop(REQUEST)
             return found
 
         refused = patch.object(process._Job, "empty_within", return_value=False) if WINDOWS \
@@ -212,7 +219,9 @@ class ProcessStopTests(Clean, TreeCase):
         real = subprocess.Popen.communicate
 
         def communicate(proc, *args, **kwargs):
-            real(proc, *args, **kwargs)
+            found = real(proc, *args, **kwargs)
+            if not self.ours(proc):
+                return found
             process.request_stop(REQUEST)
             raise OSError("the pipe went away as its job was terminated")
 

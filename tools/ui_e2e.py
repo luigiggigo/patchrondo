@@ -2455,6 +2455,15 @@ def scenario_stop(env: Env) -> None:
         # is right, and "Stopped" only ever comes from the run's own final answer (seen on November 25, 2026).
         env.expect("the page says the stop was requested", "q('#toasts').innerText.includes('Stop requested') "
                    "|| q('#toasts').innerText.includes('Stopped: the run')", 10)
+        if "Stopped: the run" in page.js("q('#toasts').innerText"):
+            # "Stopped" before the run's final answer would be premature. That answer is written once the run has saved
+            # its pause and is never replaced, so both must already be on disk when the page says it.
+            said = read_json(path / "control" / f"stop-{first_run}.answer.json")
+            at_once = read_json(path / "state.json")
+            env.check("the page says Stopped only after the run's final answer and its pause",
+                      (said.get("status"), said.get("outcome")) == ("ended", "stopped")
+                      and (at_once["status"], at_once["last_error"]["kind"]) == ("paused", "interrupted"),
+                      json.dumps({"answer": said, "status": at_once["status"]}))
         request = path / "control" / f"stop-{first_run}.json"
         written = request.read_bytes() if request.exists() else b""
         again = env.api("POST", f"{base}/stop", {"run_id": first_run})

@@ -2113,6 +2113,29 @@ event).
   new mutation protections (`lock:`, `status:`, `privacy:`, two `stop:`),
   two earlier ones pointed at the new code (666 in all).
 
+### Adaptive Execution: the stop tests on macOS, and "Stopped" checked against the run's answer — November 26, 2026
+
+Tests and tools only (the user's Step 15C.0 preflight); no runtime code
+changed.
+
+- CI run 45720552390 for `bd6eb58` failed in both macOS part 1/2 jobs
+  (Python 3.11 and 3.13), in
+  `test_a_stop_as_the_call_ends_by_itself_is_an_interruption_and_its_end_is_confirmed`
+  and `test_a_failure_while_the_run_stops_is_the_stop` of
+  `tests/test_dashboard_stop.py`. Cause: without `/proc`, `procinfo.identity`
+  reads a start time from `ps` through `subprocess.run`, so the tests' patch
+  of `Popen.communicate`, meant for the call's own end, also ran for that
+  probe while the call was being held, and set the stop before the call was
+  listed (`_register` raised `Stopped`, the child never wrote its mark).
+  Reproduced on WSL2 with `procinfo._procfs` returning None (the same two
+  failures at the same lines). The three tests of that kind now act only on
+  the call they started (`ProcessStopTests.ours`).
+- The `stop` scenario of `tools/ui_e2e.py` still accepts either toast, but
+  when the page says "Stopped" the run's answer must already be `ended` with
+  outcome `stopped` and the task already paused as `interrupted`. With
+  `control.status` changed to report an `accepted` answer as `STOPPED`, the
+  earlier scenario passed (32 of 32) and the new one failed (2 of 2 runs).
+
 ### Documentation alignment — October 17, 2026
 
 - Group Phase 1 under 0.3.0 in development, preserving all dated entries,
