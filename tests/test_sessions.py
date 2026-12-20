@@ -340,7 +340,8 @@ class CommandTests(unittest.TestCase):
     def test_options_the_resume_form_does_not_list_are_never_passed(self):
         with self.assertRaises(ValueError):
             self.build(values={"extra_args": ["--frobnicate"], "risk_acknowledged": True})
-        self.assertIn("--verbose", self.build(values={"extra_args": ["--verbose"], "risk_acknowledged": True}))
+        with self.assertRaises(agents.CapabilityRefused):
+            self.build(values={"extra_args": ["--verbose"], "risk_acknowledged": True})
         # Options the binary lists that pick another session or make a new one: never in a resume, however given.
         for blocked in (["--continue"], ["--fork-session"], ["--session-id", B]):
             with self.subTest(blocked=blocked), self.assertRaises(ValueError):

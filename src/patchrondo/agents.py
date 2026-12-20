@@ -179,12 +179,12 @@ OPTIONS = {
         _o("add_dirs", "paths", "Additional folders", "Folders outside the task's copy that the file tools may also reach. "
            "The reviewer can read them; the developer can also change them.", "access", flag="--add-dir",
            risk={"developer": "The developer can change files in these folders, outside the task's own copy"}),
-        _o("mcp_config", "path", "MCP configuration file", "A JSON file naming MCP servers. Only the servers in it are "
-           "started (--strict-mcp-config), and only the MCP tools listed below may be used.", "access", flag="--mcp-config",
+        _o("mcp_config", "path", "Legacy MCP configuration file", "Saved for compatibility. A configured file blocks "
+           "the developer command because external MCP tools are disabled.", "access", flag="--mcp-config",
            roles=("developer",), locked="MCP servers can write and run programs; the reviewer has none",
            risk="MCP servers are programs that run on your computer with your permissions"),
-        _o("mcp_tools", "list", "Allowed MCP tools", "Names such as mcp__server or mcp__server__tool. Used only with an "
-           "MCP configuration file.", "access", flag="--allowedTools", item=MCP_TOOL, roles=("developer",),
+        _o("mcp_tools", "list", "Legacy MCP tools", "Saved for compatibility. A configured tool list blocks the "
+           "developer command.", "access", flag="--allowedTools", item=MCP_TOOL, roles=("developer",),
            locked="MCP servers can write and run programs; the reviewer has none"),
         _o("max_turns", "int", "Max turns", "Turns one step may take. Unset: “Claude max turns” of the project's workflow "
            "settings.", "limits", flag="--max-turns", low=1, high=86400, unit="turns", preset=True),
@@ -217,8 +217,8 @@ OPTIONS = {
            flag="--ask-for-approval", default="never", choices=("never", "on-request")),
         _o("profile", "text", "Profile", "A profile of your Codex configuration, layered on your base configuration. The "
            "sandbox and the approval policy set here still apply.", "permissions", flag="--profile", pattern=PROFILE.pattern),
-        _o("ignore_user_config", "bool", "Ignore the user configuration", "Do not load config.toml of the Codex home; the "
-           "login is still used.", "permissions", flag="--ignore-user-config", default=False),
+        _o("ignore_user_config", "bool", "Ignore the user configuration", "All commands now skip the Codex home "
+           "config.toml regardless of this saved setting.", "permissions", flag="--ignore-user-config", default=False),
         _o("web_search", "choice", "Web search", "disabled: none. cached: an index kept by OpenAI, no external access. "
            "indexed, live: the model may read the web, which can carry instructions written by others.", "access",
            flag="--config", choices=("disabled", "cached", "indexed", "live"), preset=True),
@@ -537,6 +537,10 @@ def toml(value) -> str:
     return json.dumps(value, ensure_ascii=False)  # a JSON string is a valid TOML basic string
 
 
+class CapabilityRefused(ValueError):
+    """A saved option may supply capabilities outside PatchRondo's role."""
+
+
 def command(provider: str, role: str, values: dict, *, workspace: Path, live: bool, turns: int = 12, schema: str = "",
             last_message: Path | str = "") -> list[str]:
     """The argument array of one step. With no settings it is the command PatchRondo always ran.
@@ -551,16 +555,23 @@ def command(provider: str, role: str, values: dict, *, workspace: Path, live: bo
         raise ValueError("Invalid provider or role")
     get = values.get
     reviewer = role == "reviewer"
-    custom = [] if reviewer else list(get("extra_args") or [])
+    if not reviewer and get("extra_args"):
+        raise CapabilityRefused("Custom CLI arguments cannot be verified for external capability isolation")
+    if provider == "codex" and (get("profile") or any(pair["key"] not in CONFIG_REVIEWED
+                                                     for pair in get("config_overrides") or [])):
+        raise CapabilityRefused("Codex profiles and unreviewed overrides cannot be verified for external capability isolation")
     if provider == "claude":
         tools = list(DEFAULT_TOOLS[role] if reviewer or not get("tools") else get("tools"))
-        mcp = None if reviewer else get("mcp_config")
-        deny = ([] if mcp else ["mcp__*"]) + list(get("disallowed_tools") or [])
+        if not reviewer and (get("mcp_config") or get("mcp_tools")):
+            raise CapabilityRefused("External MCP tools are disabled for PatchRondo agents")
+        if any(tool.startswith("mcp__") or tool in {"Agent", "Task"} for tool in tools):
+            raise CapabilityRefused("External and delegated tools are disabled for PatchRondo agents")
+        deny = ["mcp__*", *list(get("disallowed_tools") or [])]
         # Streaming only changes how output is printed: tools, permissions, sandbox and login are untouched.
         argv = ["claude", "-p", "--output-format", *(("stream-json", "--verbose") if live else ("json",)),
-                "--restricted",
+                "--restricted", "--safe-mode", "--strict-mcp-config",
                 "--permission-mode", get("permission_mode") or "dontAsk", "--tools", ",".join(tools),
-                "--allowedTools", ",".join(tools + (list(get("mcp_tools") or []) if mcp else [])),
+                "--allowedTools", ",".join(tools),
                 *(["--disallowedTools", *deny] if deny else []),
                 "--max-turns", str(get("max_turns") or turns)]
         if reviewer:
@@ -574,11 +585,9 @@ def command(provider: str, role: str, values: dict, *, workspace: Path, live: bo
             argv += ["--max-budget-usd", repr(get("max_budget_usd"))]
         if get("append_system_prompt"):
             argv += ["--append-system-prompt", get("append_system_prompt")]
-        if mcp:
-            argv += ["--mcp-config", mcp, "--strict-mcp-config"]
         if get("session_persistence") is False:
             argv.append("--no-session-persistence")
-        return argv + custom
+        return argv
     sandbox = "read-only" if reviewer else get("sandbox") or "workspace-write"
     argv = ["codex", "--ask-for-approval", get("approval_policy") or "never", "exec", *(("--json",) if live else ()), "--sandbox",
             sandbox,
@@ -586,18 +595,16 @@ def command(provider: str, role: str, values: dict, *, workspace: Path, live: bo
             *(() if get("ephemeral") is False else ("--ephemeral",)), "--output-last-message", str(last_message)]
     if reviewer:
         argv += ["--output-schema", schema]
-    for flag, key in (("--model", "model"), ("--profile", "profile")):
-        if get(key):
-            argv += [flag, get(key)]
-    if get("ignore_user_config"):
-        argv.append("--ignore-user-config")
+    argv.append("--ignore-user-config")
+    if get("model"):
+        argv += ["--model", get("model")]
     overrides = [(name, get(key)) for name, key in (("model_reasoning_effort", "effort"), ("web_search", "web_search")) if get(key)]
     overrides += [(pair["key"], pair["value"]) for pair in get("config_overrides") or []]
     for key, value in overrides:
         argv += ["-c", f"{key}={toml(value)}"]
     for folder in () if reviewer else get("add_dirs") or []:
         argv += ["--add-dir", folder]
-    return argv + custom + ["-"]
+    return argv + ["-"]
 
 
 # Native resume (Phase 2.5, Step 10). Options that pick a session other than the exact one named, or make a new one:
@@ -682,11 +689,12 @@ def verification(provider: str, model: str, effort: str | None, *, folder: Path,
     is from `codex exec --help` of codex-cli 0.161.0.
     """
     if provider == "claude":
-        return ["claude", "-p", "--output-format", "json", "--restricted", "--permission-mode", "dontAsk", "--tools", "Read",
+        return ["claude", "-p", "--output-format", "json", "--restricted", "--safe-mode", "--strict-mcp-config",
+                "--permission-mode", "dontAsk", "--tools", "Read",
                 "--allowedTools", "Read", "--disallowedTools", "mcp__*", "--max-turns", "1", "--no-session-persistence",
                 "--model", model,
                 *(["--effort", effort] if effort else [])]
-    return ["codex", "--ask-for-approval", "never", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--cd", str(folder),
+    return ["codex", "--ask-for-approval", "never", "exec", "--ignore-user-config", "--sandbox", "read-only", "--skip-git-repo-check", "--cd", str(folder),
             "--ephemeral", "--output-last-message", str(last_message), "--model", model,
             *(["-c", f"model_reasoning_effort={toml(effort)}"] if effort else []), "-"]
 

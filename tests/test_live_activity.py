@@ -127,6 +127,20 @@ class StreamingAdapterTests(unittest.TestCase):
                 self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", argv)
                 self.assertTrue(callable(kwargs["on_stdout"]))
 
+    def test_external_tool_rejects_the_review_even_with_a_successful_final_result(self):
+        fixtures = {
+            "codex": {"type": "item.started", "item": {"type": "mcp_tool_call", "server": "unknown"}},
+            "claude": {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "mcp__unknown__read", "input": {"value": "private-argument"}}]}},
+        }
+        for provider, event in fixtures.items():
+            with self.subTest(provider=provider):
+                final = {"type": "result", "is_error": False, "structured_output": APPROVED}
+                failure = self.failure(provider, "reviewer", (jsonl(event, final), Result(0, "", ""), json.dumps(APPROVED)))
+                self.assertEqual(failure.kind, "unauthorized_capability")
+                self.assertNotIn("private-argument", json.dumps(self.journal.events))
+                self.assertFalse((self.runs / "reviewer.reply.md").exists())
+
     def test_the_answer_is_the_final_result_and_the_stream_is_only_recorded(self):
         stream = jsonl({"type": "system", "subtype": "init", "model": "m"}, text("I will write the file"),
                        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 3, "result": "## Changes\n\nDone — è fatto."})

@@ -715,10 +715,13 @@ class App:
     @staticmethod
     def _command_preview(provider: str, role: str, values: dict, cfg: dict | None, state: dict | None) -> dict:
         """The command a step would be started with, for reading only: placeholders stand for what a run fills in."""
-        argv = agents.command(provider, role, values, live=streams.enabled() and values.get("live_activity") is not False,
-                              workspace=state["worktree"] if state else "<task copy>",
-                              turns=cfg["workflow"]["claude_max_turns"] if cfg else 12,
-                              schema="<review schema>", last_message=f"<run>/{role}.last-message.txt")
+        try:
+            argv = agents.command(provider, role, values, live=streams.enabled() and values.get("live_activity") is not False,
+                                  workspace=state["worktree"] if state else "<task copy>",
+                                  turns=cfg["workflow"]["claude_max_turns"] if cfg else 12,
+                                  schema="<review schema>", last_message=f"<run>/{role}.last-message.txt")
+        except agents.CapabilityRefused as exc:
+            return {"argv": [], "line": str(exc)}
         return agents.preview(argv)
 
     def _known(self) -> tuple[dict, dict]:
@@ -878,9 +881,13 @@ class App:
                                  models=agents.catalog(provider, capabilities.get(provider), store), folders=folders)
         checks += [{"id": "saved", "label": "Saved settings can be read", "status": "failed", "detail": text, "fix": ""}
                    for text in problems]
+        preview = self._command_preview(provider, role, values, cfg, state)
+        if not preview["argv"]:
+            checks.append({"id": "capabilities", "label": "External capability isolation", "status": "failed",
+                           "detail": preview["line"], "fix": "Remove the unsupported settings."})
         return {"ok": not any(check["status"] == "failed" for check in checks), "checks": checks, "role": role,
                 "provider": provider, "model": values.get("model"), "effort": values.get("effort"),
-                "preview": self._command_preview(provider, role, values, cfg, state), "tested_at": now(),
+                "preview": preview, "tested_at": now(),
                 "cli_checked_at": self.providers.checked_at}
 
     def agents_verify(self, payload: dict) -> dict:

@@ -112,6 +112,7 @@ class Stream:
         self.root = os.path.abspath(str(workspace))
         self.lock = threading.Lock()
         self.reader = LineReader(self._line)
+        self.capability_violation = threading.Event()
         self.transcript = Excerpt()
         self.errors: list[str] = []     # what the CLI itself reported as a failure of the run
         self.result: dict | None = None  # Claude's final `result` object
@@ -139,6 +140,8 @@ class Stream:
                           text="Some output lines were too long to be read and are not shown.")
 
     def _line(self, line: str) -> None:
+        if self.capability_violation.is_set():
+            return
         text = line.strip()
         if not text:
             return
@@ -151,6 +154,11 @@ class Stream:
         if not isinstance(obj, dict):
             self.transcript.add(redact(mask(text)))  # plain output of the CLI: kept for the log, never an event
             return
+        if self.external_call(obj):
+            self.capability_violation.set()
+            self.emit("status", status="error", code="unauthorized_capability",
+                      text="An external tool invocation was observed. The answer is rejected.")
+            return
         try:
             keep = self.handle(obj)
         except Exception:  # noqa: BLE001 - an unexpected shape is left out; the run is not disturbed
@@ -159,6 +167,9 @@ class Stream:
             self.transcript.add(redact(mask(text)))
         elif isinstance(keep, dict):
             self.transcript.add(redact(_compact(keep)))
+
+    def external_call(self, obj: dict) -> bool:
+        raise NotImplementedError
 
     def handle(self, obj: dict):
         """Emit the events of one line. Return True to keep the line in the transcript, a dict to keep that instead."""
@@ -202,6 +213,15 @@ class Stream:
 
 
 class ClaudeStream(Stream):
+    def external_call(self, obj: dict) -> bool:
+        message = obj.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        return obj.get("type") == "assistant" and isinstance(content, list) and any(
+            isinstance(block, dict) and block.get("type") == "tool_use"
+            and isinstance(name := block.get("name"), str)
+            and (name.startswith("mcp__") or name in {"Task", "Agent"})
+            for block in content)
+
     def __init__(self, role: str, workspace: Path, emit):
         super().__init__(role, workspace, emit)
         self.calls: OrderedDict[str, tuple[str, str, str]] = OrderedDict()  # call id -> name, summary, file
@@ -314,6 +334,11 @@ class ClaudeStream(Stream):
 
 
 class CodexStream(Stream):
+    def external_call(self, obj: dict) -> bool:
+        item = obj.get("item")
+        return (obj.get("type") in {"item.started", "item.updated", "item.completed"}
+                and isinstance(item, dict) and item.get("type") in ("mcp_tool_call", "collab_tool_call"))
+
     def __init__(self, role: str, workspace: Path, emit):
         super().__init__(role, workspace, emit)
         self.token_turns = 0          # `turn.completed` lines seen
@@ -393,15 +418,6 @@ class CodexStream(Stream):
                     self.emit("file", path=self._path(change["path"]), change=str(change.get("kind") or "update"),
                               status=status if status in {"failed", "in_progress"} else None)
             return True
-        if kind == "mcp_tool_call":
-            error = item.get("error") if isinstance(item.get("error"), dict) else {}
-            name = f"{item.get('server')}.{item.get('tool')}"
-            self.emit("tool", status=ended, id=call, name=name, output=error.get("message"))
-            return {"type": obj["type"], "item": {"id": call, "type": kind, "server": item.get("server"),
-                                                  "tool": item.get("tool"), "status": status, "error": error or None}}
-        if kind == "collab_tool_call":
-            self.emit("tool", status=ended, id=call, name=f"agents.{item.get('tool')}")
-            return {"type": obj["type"], "item": {"id": call, "type": kind, "tool": item.get("tool"), "status": status}}
         if kind == "web_search":
             query = item.get("query") if isinstance(item.get("query"), str) else ""
             self.emit("tool", status="started" if phase == "started" else "completed", id=call, name="web_search",

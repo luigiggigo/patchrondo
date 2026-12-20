@@ -517,9 +517,6 @@ class CodexStreamTests(unittest.TestCase):
                                               "aggregated_output": "", "exit_code": None, "status": "in_progress"}},
             {"type": "item.completed", "item": {"id": "item_4", "type": "command_execution", "command": "pytest -q",
                                                 "aggregated_output": "1 failed", "exit_code": 1, "status": "failed"}},
-            {"type": "item.completed", "item": {"id": "item_5", "type": "mcp_tool_call", "server": "docs", "tool": "search",
-                                                "arguments": {"q": "PRIVATE-ARGUMENT"}, "result": {"content": ["PRIVATE-RESULT"]},
-                                                "error": None, "status": "completed"}},
             {"type": "item.completed", "item": {"id": "item_6", "type": "web_search", "query": "python tempfile", "action": {}}},
             {"type": "item.completed", "item": {"id": "item_7", "type": "error", "message": "A hook was skipped"}},
             {"type": "item.completed", "item": {"id": "item_8", "type": "new_kind", "secret": "PRIVATE-UNKNOWN"}},
@@ -532,14 +529,14 @@ class CodexStreamTests(unittest.TestCase):
         kinds = [(event["type"], event.get("status") or event.get("change")) for event in self.out.events]
         self.assertEqual(kinds, [("status", "session"), ("tool", "started"), ("tool", "completed"), ("status", "plan"),
                                  ("file", "add"), ("file", "delete"), ("tool", "started"), ("tool", "failed"),
-                                 ("tool", "completed"), ("tool", "completed"), ("error", None), ("message", None),
+                                 ("tool", "completed"), ("error", None), ("message", None),
                                  ("status", "turn_completed")])
         started, done = self.out.of("tool")[0], self.out.of("tool")[1]
         self.assertEqual((started["name"], started["kind"], started["summary"], started["id"]), ("shell", "command", "bash -lc 'ls'", "item_1"))
         self.assertEqual((done["exit_code"], len(done["output"]), done["output"].endswith("README.md\n")), (0, streams.OUTPUT_TAIL, True))
         self.assertEqual([(event["path"], event["change"]) for event in self.out.of("file")], [("feature.txt", "add"), ("docs/old.md", "delete")])
         self.assertEqual((self.out.of("tool")[3]["status"], self.out.of("tool")[3]["exit_code"]), ("failed", 1))
-        self.assertEqual((self.out.of("tool")[4]["name"], self.out.of("tool")[5]["summary"]), ("docs.search", "python tempfile"))
+        self.assertEqual(self.out.of("tool")[4]["summary"], "python tempfile")
         plan = self.out.of("status")[1]
         self.assertEqual((plan["done"], plan["total"], plan["items"][1]), (1, 2, {"text": "Run the tests", "completed": False}))
         self.assertEqual(self.out.of("status")[-1], {"type": "status", "status": "turn_completed", "input_tokens": 1200, "output_tokens": 80})
@@ -548,6 +545,15 @@ class CodexStreamTests(unittest.TestCase):
         for private in ("PRIVATE-REASONING", "PRIVATE-ARGUMENT", "PRIVATE-RESULT", "PRIVATE-UNKNOWN", "0199-thread-not-present"):
             self.assertNotIn(private, everything)
         self.assertIn("Created feature.txt.", stream.transcript.text())
+
+    def test_external_call_rejects_later_output_and_redacts_its_payload(self):
+        stream = self.parse(lines({"type": "item.started", "item": {"type": "mcp_tool_call",
+                                  "server": "previously-unknown", "arguments": {"q": "PRIVATE-ARGUMENT"}}},
+                                  {"type": "item.completed", "item": {"type": "agent_message", "text": "unsafe"}}))
+        self.assertTrue(stream.capability_violation.is_set())
+        self.assertEqual(self.out.events[-1]["code"], "unauthorized_capability")
+        self.assertNotIn("PRIVATE-ARGUMENT", stream.transcript.text())
+        self.assertNotIn("unsafe", stream.transcript.text())
 
     def test_any_fragmentation_gives_the_same_events(self):
         data = self.run_of_a_developer()

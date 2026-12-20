@@ -36,7 +36,7 @@ import shutil
 import subprocess
 import sys
 
-from . import doctor, preflight, repair, winacl
+from . import doctor, preflight, providers, repair, winacl
 from .gitops import GitError, git
 from .storage import now
 
@@ -86,6 +86,9 @@ class Manager:
         self.sandbox = sandbox or preflight.Sandbox()
         self.check_cli = check_cli or doctor.check
         self.acl = acl
+
+    def _isolation(self, provider: str) -> str | None:
+        return providers.isolation_message(provider)
 
     # --- what the result depends on -------------------------------------------------
 
@@ -197,12 +200,14 @@ class Manager:
         """
         note = note or (lambda *_args, **_fields: None)
         worktree, reviewer = Path(state["worktree"]), state["reviewer"]
+        name = reviewer if reviewer_only else state["developer"]
+        isolation = self._isolation(name) if live else None
         sandboxed = reviewer in SANDBOXED_REVIEWERS
         record = {"version": VERSION, "status": "ready", "checked_at": now(), "live": bool(live), "signature": None,
                   "error_kind": None, "cause": None, "message": None, "provider": None, "repair": None,
                   "repair_available": False, "repair_applied": False, "requires_user_action": False,
                   "checks": [], "repairs": list((previous or {}).get("repairs") or [])[-KEPT_REPAIRS:], "attempts": 0}
-        if reviewer_only and isinstance(previous, dict) and previous.get("status") == "ready" \
+        if not isolation and reviewer_only and isinstance(previous, dict) and previous.get("status") == "ready" \
                 and previous.get("signature") == self.signature(home, worktree, reviewer, live):
             return {**previous, "reused": True}
 
@@ -220,6 +225,11 @@ class Manager:
                 record["signature"] = self.signature(home, worktree, reviewer, live)
             record["repairs"] = record["repairs"][-KEPT_REPAIRS:]
             return record
+
+        if isolation:
+            record["checks"].append(_check("cli.capabilities", "agents", "External capability isolation",
+                                           "failed", isolation))
+            return finish({"kind": providers.ISOLATION_KIND, "provider": name, "message": isolation})
 
         if not reviewer_only:
             note("stage", stage="agents", text=STAGE_LABELS["agents"])

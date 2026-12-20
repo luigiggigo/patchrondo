@@ -1426,6 +1426,8 @@ def scenario_start(env: Env) -> None:
     # A problem found while preparing: one sentence, one button, and the details only on request.
     lists = ScriptedLists()
     env.server.app.environment = environment.Manager(sandbox=NoSandbox(), check_cli=lambda name, cwd=None: PROVIDERS[name], acl=lists)
+    # This manager has only fixture dependencies and exercises the ACL repair card.
+    env.server.app.environment._isolation = lambda _provider: None
     status, created = env.api("POST", f"/api/projects/{project['id']}/tasks", {
         "title": "Needs a repair", "description": "Create feature.txt containing the word good.", "developer": "claude", "reviewer": "codex"})
     second = home / "tasks" / created["id"]

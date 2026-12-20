@@ -9,6 +9,7 @@ Codex's `thread_id` in `thread.started`) and to answer a `--resume` /
 run is simulated: none of this is evidence that a real CLI resumes a
 session, which is the end-of-phase validation with real providers.
 """
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -319,10 +320,13 @@ class FallbackTests(NativeCase):
         self.checkpoint(state, "session_mismatch")
 
     def test_options_the_resume_form_does_not_list_fall_back_before_the_call(self):
-        self.setting("developer", "claude", extra_args=["--frobnicate"], risk_acknowledged=True)
-        state, _ = self.run_turn_limit()
+        self.setting("developer", "claude", effort="high")
+        found = capability("claude-2.1.295")
+        with patch.object(providers.OfficialCLI, "resume_capability",
+                          return_value=replace(found, resume_options=found.resume_options - {"--effort"})):
+            state, _ = self.run_turn_limit()
         self.checkpoint(state, "options_unsupported")
-        self.assertIn("--frobnicate", self.cli.calls[1]["argv"])
+        self.assertIn("--effort", self.cli.calls[1]["argv"])
 
     def test_a_real_cli_is_never_resumed_and_its_sessions_are_not_kept(self):
         record = execution.ExecutionRecord.open("T-0123456789ab", {}, policy=NATIVE)

@@ -178,6 +178,8 @@ export function phaseSentence(task) {
 }
 
 export const PAUSE_REASONS = {
+  capability_isolation_unverified: "external provider capabilities could not be isolated",
+  unauthorized_capability: "an external tool was observed and the agent answer was rejected",
   quota: "usage limit", authentication: "login required", configuration: "configuration problem",
   tests_disabled: "tests are disabled", stale_tests: "files changed after the tests", interrupted: "interrupted",
   timeout: "timeout", invalid_review: "unreadable review", max_turns: "Claude ran out of turns",

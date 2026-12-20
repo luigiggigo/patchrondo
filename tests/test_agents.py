@@ -38,17 +38,18 @@ CATALOG = {"models": [
 
 
 def legacy(provider, role, live, workspace=W, out="o.txt", schema="S", turns=12):
-    """The commands of the versions without agent settings, written out as they were."""
+    """Default arguments, including mandatory isolation flags for older tasks."""
     if provider == "claude":
         tools = "Read,Glob,Grep,Edit,Write" if role == "developer" else "Read,Glob,Grep"
         argv = ["claude", "-p", "--output-format", *(("stream-json", "--verbose") if live else ("json",)), "--restricted",
-                "--permission-mode", "dontAsk", "--tools", tools, "--allowedTools", tools, "--disallowedTools", "mcp__*",
+                "--safe-mode", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", tools,
+                "--allowedTools", tools, "--disallowedTools", "mcp__*",
                 "--max-turns", str(turns)]
         return argv + (["--json-schema", schema] if role == "reviewer" else [])
     argv = ["codex", "--ask-for-approval", "never", "exec", *(("--json",) if live else ()), "--sandbox",
             "workspace-write" if role == "developer" else "read-only", "--cd", str(workspace), "--ephemeral",
             "--output-last-message", out]
-    return argv + (["--output-schema", schema] if role == "reviewer" else []) + ["-"]
+    return argv + (["--output-schema", schema] if role == "reviewer" else []) + ["--ignore-user-config", "-"]
 
 
 def build(provider, role, values=None, live=True, **options):
@@ -57,7 +58,7 @@ def build(provider, role, values=None, live=True, **options):
 
 
 class CommandTests(unittest.TestCase):
-    def test_without_settings_every_command_is_the_one_patchrondo_always_ran(self):
+    def test_without_settings_every_command_uses_the_restricted_defaults(self):
         for provider in agents.PROVIDERS:
             for role in agents.ROLES:
                 for live in (True, False):
@@ -99,14 +100,14 @@ class CommandTests(unittest.TestCase):
         self.assertIn("--no-session-persistence", argv)
         self.assertIn("--restricted", argv)
         codex = agents.clean_block("codex", "developer", {
-            "approval_policy": "on-request", "profile": "work", "web_search": "cached", "ephemeral": False, "ignore_user_config": True,
+            "approval_policy": "on-request", "web_search": "cached", "ephemeral": False, "ignore_user_config": True,
             "sandbox": "read-only", "config_overrides": [{"key": "model_verbosity", "value": "low"}, {"key": "hide_agent_reasoning", "value": True},
                                                           {"key": "tool_output_token_limit", "value": 9000}]})
         argv = build("codex", "developer", codex)
         self.assertEqual(argv[1:4], ["--ask-for-approval", "on-request", "exec"])
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
         self.assertNotIn("--ephemeral", argv)
-        self.assertEqual(argv[argv.index("--profile") + 1], "work")
+        self.assertNotIn("--profile", argv)
         self.assertIn("--ignore-user-config", argv)
         self.assertEqual([argv[index + 1] for index, arg in enumerate(argv) if arg == "-c"],
                          ['web_search="cached"', 'model_verbosity="low"', "hide_agent_reasoning=true", "tool_output_token_limit=9000"])
@@ -144,13 +145,11 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("--mcp-config", argv)
         self.assertNotIn("--bare", argv)
 
-    def test_mcp_servers_are_only_those_of_the_file_and_only_the_listed_tools(self):
+    def test_frozen_mcp_settings_cannot_supply_developer_tools(self):
         values = agents.clean_block("claude", "developer", {"mcp_config": str(Path("/cfg/mcp.json").resolve()), "mcp_tools": ["mcp__docs__search"],
                                                             agents.ACK: True})
-        argv = build("claude", "developer", values)
-        self.assertEqual(argv[argv.index("--mcp-config") + 2], "--strict-mcp-config")
-        self.assertEqual(argv[argv.index("--allowedTools") + 1], "Read,Glob,Grep,Edit,Write,mcp__docs__search")
-        self.assertNotIn("--disallowedTools", argv)
+        with self.assertRaisesRegex(ValueError, "External MCP"):
+            build("claude", "developer", values)
 
     def test_preview_masks_credentials_and_never_shows_the_schema(self):
         argv = build("claude", "reviewer", {"append_system_prompt": f"use API_KEY={FAKE_KEY} here"})

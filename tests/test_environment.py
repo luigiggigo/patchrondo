@@ -118,6 +118,8 @@ class Provider:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # These fixtures exercise later preflight stages with synthetic CLI and sandbox checks.
+        self.enterContext(patch("patchrondo.providers.isolation_message", return_value=None))
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name).resolve()
@@ -615,6 +617,7 @@ class EngineTests(Base):
 class InterfaceTests(ServerCase):
     def setUp(self):
         super().setUp()
+        self.enterContext(patch("patchrondo.providers.isolation_message", return_value=None))
         self.project, self.repo = self.add_project()
         self.base = f"/api/projects/{self.project['id']}"
         self.lists, self.sandbox = FakeLists(), FakeSandbox()

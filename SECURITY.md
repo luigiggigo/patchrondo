@@ -1,5 +1,7 @@
 # Security
 
+> Real agent calls and model tests are blocked. [Provider capability isolation](#provider-capability-isolation--november-26-2026) explains why. The descriptions of live operations below describe the intended protocol when admitted.
+
 ## Scope
 
 PatchRondo 0.2.1 is experimental and intended for trusted local repositories.
@@ -130,7 +132,7 @@ each CLI and excerpts of what Git or the probe answered. It holds no
 credentials: the login check reads only the exit status and, for Claude, the
 login method.
 
-`PATCHRONDO_PREFLIGHT=0` switches the check and its repairs off.
+The `PATCHRONDO_PREFLIGHT` compatibility switch cannot suppress live isolation checks.
 
 ## Agent settings
 
@@ -172,12 +174,10 @@ is asked again whenever the value changes:
 - Additional folders: the agent can change files outside the task's own copy.
   Folders that hold PatchRondo's state, and your own checkout of the project,
   are refused in any case.
-- An MCP configuration file: its servers are programs that run with your
-  permissions. Only the servers of that file are started and only the MCP
-  tools you list are allowed.
-- A Codex configuration key PatchRondo has not reviewed, and any custom
-  argument: they are passed as written and PatchRondo cannot check what they
-  do.
+
+Saved Codex profiles, unreviewed overrides, developer custom arguments and
+MCP configuration may carry external capabilities. The command builder
+refuses them even if an older record carries an acknowledgement.
 
 The acknowledgement is stored beside the value it was given for, in the same
 level. It is a record of an informed choice, not a protection: with these
@@ -195,10 +195,7 @@ same best-effort masking as the activity journal. Longer text you write
 (instructions, an appended system prompt) is stored as written in the private
 state directory and sent to the provider: do not put secrets in it.
 
-**The one model call.** *Test with a real call* starts the CLI once and asks
-the model for one word, with one reading tool in an empty folder (Claude) or
-the read-only sandbox (Codex). It needs your confirmation every time and uses
-a little of your plan. Refresh and *Test configuration* call no model.
+**Model checks.** Refresh and *Test configuration* use no model. Even with confirmation, *Test with a real call* returns `capability_isolation_unverified` before inference.
 
 **Web search.** Codex's `indexed` and `live` modes let the model read pages
 written by others, which can carry instructions. PatchRondo offers the
@@ -293,7 +290,7 @@ in the evidence ledger.
   wrote it where it was told to.
 
 **Tests written by the developer on request.** At the test-consent pause,
-*Ask … to write tests* calls the task's developer once, after a confirmation,
+*Ask … to write tests* requests a developer call (currently blocked for real providers), after a confirmation,
 with the settings of its development step and the same environment check
 first: it writes in the task's copy of the project only, as in a development
 step, so its tests are reviewed with the rest of the changes. The commands it
@@ -739,3 +736,12 @@ issue requesting a private contact without disclosing the vulnerability details.
 
 Include the affected version, OS, CLI versions, impact and a minimal reproduction
 using synthetic data. There is no guaranteed response time for this MVP.
+
+## Provider capability isolation — November 26, 2026
+
+PatchRondo refuses real developer, reviewer and test-generation calls while
+external capability isolation is unverified. A successful filesystem sandbox
+probe cannot establish which integrations an authenticated CLI can reach.
+The historical call 12 review is unsuitable as certification of this property.
+The provider-specific evidence and revalidation requirements are in
+[the validation record](docs/REVIEW.md).

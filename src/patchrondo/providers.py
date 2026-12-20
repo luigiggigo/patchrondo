@@ -75,6 +75,14 @@ def simulated() -> bool:
     return execute is not _execute
 
 
+ISOLATION_KIND = "capability_isolation_unverified"
+
+
+def isolation_message(provider: str) -> str:
+    return (f"External capability isolation has not been validated for {provider}. "
+            "PatchRondo blocked the provider before inference.")
+
+
 # The questions a provider CLI may be asked besides the sandbox self-check, each an exact command:
 # its help and, for Codex, its model catalog. None of them takes a prompt. Since Phase 2.5 Step 10 also the version
 # of each CLI and the help of Codex's resume form (`sessions.PROBE_COMMANDS`): none of them creates a session.
@@ -386,6 +394,8 @@ class OfficialCLI:
         """
         if provider not in {"claude", "codex"} or role not in {"developer", "reviewer"}:
             raise ValueError("Invalid provider or role")
+        if not simulated():
+            raise AgentFailure(isolation_message(provider), ISOLATION_KIND, provider=provider)
         if resume is not None and (not isinstance(resume, sessions.Resume) or (resume.provider, resume.role) != (provider, role)):
             raise ValueError("A session is resumed only by the provider and the role that made it")
         settings = settings or {}
@@ -416,6 +426,8 @@ class OfficialCLI:
         A real call, the smallest there is: no tool that writes, an empty
         folder. It uses a little of the plan, so it runs only when a person asks.
         """
+        if not simulated():
+            return {"ok": False, "kind": ISOLATION_KIND, "message": isolation_message(provider)}
         folder.mkdir(parents=True, exist_ok=True)
         out = folder / "last-message.txt"
         out.unlink(missing_ok=True)
@@ -466,8 +478,11 @@ class OfficialCLI:
                 atomic_text(run_dir / "review.schema.json", json.dumps(schema, indent=2))
         # The settings decide the model and the options of the call; the command itself is built in one place.
         if resume is None:
-            argv = agents.command(provider, role, settings, workspace=workspace, live=live, turns=self.claude_turns,
-                                  schema=schema_text, last_message=out)
+            try:
+                argv = agents.command(provider, role, settings, workspace=workspace, live=live, turns=self.claude_turns,
+                                      schema=schema_text, last_message=out)
+            except agents.CapabilityRefused as exc:
+                raise AgentFailure(str(exc), ISOLATION_KIND, provider=provider) from None
         else:
             try:
                 argv = agents.resume_command(provider, role, settings, session_id=resume.session_id,
@@ -485,7 +500,8 @@ class OfficialCLI:
         try:
             result = execute(argv, workspace, stdin=prompt, timeout=timeout,
                              pid_file=run_dir / f"{role}.active-process.json",
-                             **({"on_stdout": stream.feed} if stream is not None else {}),
+                             **({"on_stdout": stream.feed, "cancel": stream.capability_violation}
+                                if stream is not None else {}),
                              **({"launch": observation.launch, **({"supervise": True} if supervision() else {})}
                                 if observation is not None else {}))
         except FileNotFoundError as exc:
@@ -494,6 +510,11 @@ class OfficialCLI:
         finally:
             if stream is not None:
                 stream.close()  # also when the step is interrupted: what was read so far stays recorded
+        if stream is not None and stream.capability_violation.is_set():
+            termination = ("Process-tree termination was confirmed." if result.tree_ended is True
+                           else "Process-tree termination is unconfirmed.")
+            raise AgentFailure("An unauthorized external tool invocation was observed. Its effects are unknown. "
+                               f"The answer was rejected. {termination}", "unauthorized_capability", provider=provider)
         if observation is not None:
             # Usage as the CLI reported it in its own final result or completed turns; unknown otherwise, never 0.
             if provider == "claude":

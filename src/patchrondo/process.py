@@ -703,7 +703,7 @@ def _captured(stream, limit: int = 60000) -> str:
 
 def execute(argv: list[str], cwd: Path, *, stdin: str = "", timeout: int = 600,
             pid_file: Path | None = None, on_stdout=None, on_stderr=None, tree: bool = False,
-            launch: Launch | None = None, supervise: bool = False) -> Result:
+            launch: Launch | None = None, supervise: bool = False, cancel=None) -> Result:
     """Run a command to its end and return its bounded output.
 
     `on_stdout` and `on_stderr` receive the bytes of each stream as they are
@@ -743,7 +743,7 @@ def execute(argv: list[str], cwd: Path, *, stdin: str = "", timeout: int = 600,
                             output=output, errors=errors, tree=tree, launch=launch or Launch(), supervise=supervise)
         return _observed(argv, cwd, stdin=stdin, timeout=timeout, pid_file=pid_file,
                          output=output, errors=errors, observers=(on_stdout, on_stderr), tree=tree,
-                         launch=launch or Launch(), supervise=supervise)
+                         launch=launch or Launch(), supervise=supervise, cancel=cancel)
 
 
 def _execute(argv, cwd, *, stdin, timeout, pid_file, output, errors, tree=False, launch: Launch,
@@ -849,7 +849,7 @@ def _drain(threads: list[threading.Thread], seconds: float) -> None:
 
 
 def _observed(argv, cwd, *, stdin, timeout, pid_file, output, errors, observers, tree=False, launch: Launch,
-              supervise: bool = False) -> Result:
+              supervise: bool = False, cancel=None) -> Result:
     """`_execute` with both streams on pipes, each read by its own thread so neither can fill up."""
     proc, job = _spawn(argv, cwd, supervise=supervise, launch=launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE)
@@ -880,7 +880,20 @@ def _observed(argv, cwd, *, stdin, timeout, pid_file, output, errors, observers,
             check_stop()  # still suspended: a stop accepted meanwhile means it never runs an instruction
             _resume(proc.pid)  # its process file and its record exist: now it may run
         try:
-            proc.wait(timeout=timeout)
+            if cancel is None:
+                proc.wait(timeout=timeout)
+            else:
+                deadline = time.monotonic() + timeout
+                while proc.poll() is None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    if cancel.wait(min(0.1, remaining)):
+                        refused = _terminate(proc, job, confirm=supervise)
+                        launch._ended(refused)
+                        launch._finished(not refused if supervise and held != CHILD else None, None)
+                        proc.wait()
+                        return captured(False, refused, launch.tree_ended)
             check_stop()  # ended because the stop terminated its job, or at the same moment: an interruption either way
         except subprocess.TimeoutExpired:
             refused = _terminate(proc, job, confirm=supervise)

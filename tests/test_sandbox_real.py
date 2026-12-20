@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from support import PROVIDERS, make_repo
 
@@ -46,6 +47,8 @@ class RealSandboxTests(unittest.TestCase):
         print(f"\nReal sandbox: {version} · Python {sys.version.split()[0]} · user {winacl.current_user_sid()}", file=sys.stderr)
 
     def setUp(self):
+        # Exercise only the independent filesystem stage. The adapter remains closed to inference.
+        self.enterContext(patch("patchrondo.providers.isolation_message", return_value=None))
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()

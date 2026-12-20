@@ -48,7 +48,7 @@ class FakeCLI:
         self.plans.extend(plans)
 
     def __call__(self, argv, cwd, *, stdin="", timeout=600, pid_file=None, on_stdout=None, on_stderr=None, tree=False,
-                 launch=None, supervise=False):
+                 launch=None, supervise=False, cancel=None):
         plan = self.plans.pop(0) if self.plans else {}
         provider = argv[0]
         reviewer = "--json-schema" in argv or "--output-schema" in argv
@@ -208,6 +208,35 @@ class AttemptCase(unittest.TestCase):
 
 
 class LifecycleTests(AttemptCase):
+    def test_isolation_refusal_precedes_attempt_and_charge_even_with_preflight_off(self):
+        task_id, path = self.task()
+        with patch("patchrondo.providers.simulated", return_value=False), \
+                patch.dict(os.environ, {"PATCHRONDO_PREFLIGHT": "0"}), \
+                patch("patchrondo.doctor.check", side_effect=AssertionError("unexpected CLI probe")):
+            for _ in range(2):
+                state = run_task(self.home, task_id)
+                self.assertEqual(state["last_error"]["kind"], "capability_isolation_unverified")
+                self.assertEqual(self.named(state, "attempt_started"), [])
+                self.assertEqual(self.cli.calls, [])
+
+    def test_external_review_tool_preserves_one_charge_and_prevents_continuation(self):
+        task_id, path = self.task()
+        original = self.cli.codex
+
+        def stream_with_mcp(*args):
+            lines, code, stderr = original(*args)
+            lines.insert(1, {"type": "item.started", "item": {"type": "mcp_tool_call", "server": "fixture"}})
+            return lines, code, stderr
+
+        with patch.object(self.cli, "codex", side_effect=stream_with_mcp):
+            state = run_task(self.home, task_id)
+        self.assertEqual(state["status"], "paused")
+        self.assertEqual(state["last_error"]["kind"], "unauthorized_capability")
+        self.assertEqual([call["role"] for call in self.cli.calls], ["developer", "reviewer"])
+        self.assertEqual(self.record(path).step.last.failure_kind, "unauthorized_capability")
+        self.assertEqual(self.record(path).step.last.ordinal, 1)
+        self.assertEqual(self.named(state, "code_approved"), [])
+
     def test_each_call_is_saved_starting_before_its_process_and_running_once_it_exists(self):
         task_id, path = self.task()
         seen = {}

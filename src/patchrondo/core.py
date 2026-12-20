@@ -2423,7 +2423,9 @@ def _callers(cfg: dict, adapter, environment, clock=None) -> tuple:
     """
     manager = environment if environment is not None else EnvironmentManager() if environment_enabled() else None
     # Checks that start a real CLI belong to runs that start real CLIs: not with a given adapter, not while simulated.
-    live = adapter is None and not providers.simulated()
+    live = (adapter is None or isinstance(adapter, providers.OfficialCLI)) and not providers.simulated()
+    if live and manager is None:
+        manager = EnvironmentManager()
     if adapter is None:
         adapter = OfficialCLI(timeout=cfg["workflow"]["agent_timeout_seconds"],
                               claude_turns=cfg["workflow"]["claude_max_turns"], clock=clock)
