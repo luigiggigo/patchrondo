@@ -2,6 +2,10 @@
 
 ## Current publication status
 
+Check the exact revision with `git ls-remote origin refs/heads/main`, `gh run list --workflow ci.yml`, `git ls-remote --tags origin` and `gh release list` before making a publication claim. See [operational status](STATUS.md) for limitations.
+
+## Dated observations
+
 PatchRondo's initial **0.1.0 alpha/MVP source** was published on GitHub on
 October 8, 2026, at
 [github.com/luigiggigo/patchrondo](https://github.com/luigiggigo/patchrondo).
@@ -14,7 +18,7 @@ October 9 and 10, 2026; the CI runs for those commits are recorded in
 October 10, 2026, live activity on October 11, 2026, in commit `c9f6e1e`, and
 the failure classification correction the same day in commit `6937d9f`.
 [REVIEW.md](REVIEW.md#current-source-and-ci-status-november-7-2026) records the
-current commit's CI status and the dated local checks. The GitHub repository
+November 7 revision's CI status and the dated local checks. The GitHub repository
 has no version tags or GitHub Releases as checked on November 7, 2026 (19:56 +01:00).
 Source publication, a versioned release and publishing to PyPI are separate
 steps.
@@ -39,7 +43,7 @@ the review settled by kind (`b9e5283`, October 16), and the criteria
 records, review findings and workflow events of October 16 and 17 (`d4c0ecd`
 to `15750e6`, pushed on October 17, 2026 at 19:00 +02:00) keep the same
 package version. Their validation is recorded in [REVIEW.md](REVIEW.md); the
-[current status](REVIEW.md#current-source-and-ci-status-november-7-2026)
+[November 7 check](REVIEW.md#current-source-and-ci-status-november-7-2026)
 lists the CI runs of these commits.
 
 The remote `main` was checked again on October 17, 2026 (22:20–22:50

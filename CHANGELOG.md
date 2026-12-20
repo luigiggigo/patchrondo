@@ -2,6 +2,12 @@
 
 ## 0.3.0 — Unreleased
 
+December 20, 2026 — Added a [documentation index](docs/README.md), operational status, setup walkthroughs, diagnostic references and an offline documentation check. The user guide, architecture and validation indexes retain earlier section links.
+
+November 26, 2026 — Step 15C.2A containment pauses real provider calls while
+effective external capability isolation is unverified. The environment report
+identifies the blocked provider. See the [validation record](docs/REVIEW.md).
+
 Development series for the Task Contract and its related records. Phase 1 is
 functionally implemented in the source; this is not a release-readiness claim.
 Package metadata remains **0.2.1**. See the [0.3 roadmap](docs/ROADMAP.md)

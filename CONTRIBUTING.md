@@ -128,6 +128,8 @@ you are entitled to contribute. Report security issues through `SECURITY.md`.
 
 ## Documentation and version history
 
+Start with the [documentation index](docs/README.md). Run `python tools/check_docs.py` after edits. Preserve older links and dated validation results. Update [operational status](docs/STATUS.md) when live capabilities change.
+
 Keep package metadata, published source and development milestones distinct.
 Metadata remains 0.2.1; Phase 1 belongs to the 0.3.0 development section of
 [CHANGELOG.md](CHANGELOG.md#030--unreleased). Preserve dates, commit references

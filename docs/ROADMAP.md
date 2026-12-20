@@ -5,20 +5,10 @@
 | Series | Status | Scope |
 |---|---|---|
 | 0.2.1 | Published experimental source; current package metadata | Environment check, repairs, agent settings and the dated maintenance history |
-| 0.3.0 | In development; not a tagged release | Phase 1 functionally implemented; later phases planned |
+| 0.3.0 | In development; not a tagged release | Task Contract and adaptive controls implemented. Live calls blocked during isolation work |
 | 0.35 | Separate Evidence Engine proposal | Verification runner step implemented in `753d957`; provenance and invalidation step and acceptance gate step implemented (November 4, 2026); Verification Center and evidence bundles implemented (November 5, 2026); remaining proposal not completed |
 
-No stable release is established by the available publication record. On
-November 7, 2026, GitHub `main` was checked at `fa3e615`, then at `b429da0`
-(the CI run of each succeeded in all 17 jobs), with no version tags or GitHub Releases. On
-November 4, 2026, it was checked at `abfb476` (its CI run failed
-one test of the fingerprint with Python 3.13 on Ubuntu and macOS), with no
-version tags or GitHub Releases. On October 18, 2026 it was checked at
-`533ba8a`, then at `eb295cc` and at `b962214`, with no version tags or GitHub Releases (on October 17 it had been checked at
-`753d957`, then at `fb6ecb1`). Source publication is distinct from a versioned release
-and a package publication. Package metadata remains 0.2.1; do not infer release
-readiness from it. See [publication status](PUBLISHING.md#current-publication-status)
-and the [dated validation record](REVIEW.md#current-source-and-ci-status-november-7-2026).
+[Operational status](STATUS.md) explains what works in this source. The [publication record](PUBLISHING.md) separates historical GitHub observations from package metadata. [Validation](REVIEW.md) is revision-specific.
 
 ## 0.3.0 — Phase 1: functionally complete
 
@@ -36,11 +26,7 @@ every platform or that authenticated providers confirmed the new formats.
 
 ## 0.3.0 — Next phase: Progress & Stagnation Detection
 
-Planned: detect progress and stagnation using Git changes, test results,
-persistent review findings and workflow events. A record that proves an
-individual finding resolved is also still missing. Existing RF and WE
-identities provide inputs; they do not constitute a progress detector.
-No additional phase numbering, dates or delivery commitments are assigned here.
+Phase 2.5 contributes progress detection and stagnation control to 0.3. A finding omitted by a later review still lacks individual proof of resolution. Strategy changes remain outside the implemented policy.
 
 Progress signals implemented on November 11, 2026, as Step 11 of the Phase
 2.5 Adaptive Agent Execution plan, whose PR 03 delivers this phase (decision
@@ -56,13 +42,13 @@ iterations verified without verified progress and pauses at
 `no_progress_windows`, pauses on a regression that records show, and lets a
 developer's step go on after its turn limit while its calls change the files
 and its budget admits them. It changes no strategy, budget, model or
-permission (Phase 3 and the Execution Center remain planned). See
+permission. Step 14 adds the Execution Center. See
 [architecture section 20](ARCHITECTURE.md#adaptive-decision-policy-step-12).
 
 Execution reporting implemented on November 21, 2026, as Step 13: a
 read-only report of each task's attempts, budgets, continuations, progress
 windows and blocker, in `report.md` and through the dashboard API, for the
-Execution Center page that Step 14 plans. A missing adaptive record is
+Execution Center page delivered in Step 14. A missing adaptive record is
 reported, not hidden; the run still started its count again, a
 release-blocking item for the hardening of Step 15 (removed by Step 15A).
 See
@@ -102,8 +88,12 @@ only once the run that took it and every process it recorded are shown gone
 (never from a process number alone, never an unreadable lock, one `--unlock`
 at a time); a supervised call's job object has a name the check can ask; a
 run that is ending is shown as such; the dashboard receives no process
-number. Steps 15C-15D and the real-provider validation are not started. See
+number. See
 [architecture section 20](ARCHITECTURE.md#task-lock-recovery-and-the-status-of-an-ending-run-step-15b3).
+
+### Provider isolation and remaining work
+
+The November 26 Step 15C.1 campaign uncovered a capability issue. Step 15C.2A blocks real inference and configuration calls pending effective isolation. See the [provider assessment](validation/provider-validation.md) for the evidence and criteria for revalidation. Further validation and a release decision remain open.
 
 ## Separate proposal — 0.35 Evidence Engine
 

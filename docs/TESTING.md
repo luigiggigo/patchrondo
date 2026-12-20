@@ -10,7 +10,7 @@ requests targeting `main` and manual dispatch. It tests Python 3.11 and 3.13
 on `ubuntu-latest`, `windows-latest` and `macos-latest`, and checks source and
 wheel packages on Linux with Python 3.13. Its jobs:
 
-- **Collect tests**: compiles `src`, `tests` and `tools` and imports every test
+- **Collect tests**: checks documentation with `tools/check_docs.py`, compiles `src`, `tests` and `tools` and imports every test
   module with Python 3.11 and with 3.13, and checks that the shards below hold
   every test exactly once. A syntax error or a module that cannot be imported
   fails here in about a minute, before the test jobs end.
@@ -297,6 +297,8 @@ call came after the planned time.
 
 ### Real provider check (uses plan quota)
 
+> **Blocked in this source.** The following procedure describes an authorized validation campaign once [provider isolation](STATUS.md) has been established. Authorization alone cannot admit a live call. Do not treat a refusal as a pass.
+
 `tools/provider_e2e.py` runs the loop with the real, authenticated CLIs on a
 throwaway repository, once per pairing (Claude → Codex and Codex → Claude). It
 verifies what simulated providers cannot: that the installed CLI versions accept
@@ -331,6 +333,8 @@ platform, CLI versions and scope. Historical real-provider results are recorded
 there; simulated checks do not establish compatibility with authenticated accounts.
 
 ## Documentation-only validation
+
+Run `python tools/check_docs.py` from the repository root. It checks inline local links and heading anchors, page reachability, fenced JSON, shell examples beginning with `patchrondo`, package metadata, the runtime module inventory, project defaults and runtime environment names. It parses arguments without dispatching commands. External URLs, rendered screenshots and semantic claims require separate review.
 
 Check Markdown destinations and anchors, cross-references, versions, milestone
 claims and UTF-8/LF line endings, then run `git diff --check` and

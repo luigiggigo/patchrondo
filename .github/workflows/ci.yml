@@ -53,6 +53,7 @@ jobs:
           for python in "$PYTHON311" "$PYTHON313"; do
             "$python" --version
             "$python" -m compileall -q src tests tools
+            "$python" tools/check_docs.py
             "$python" tools/run_tests.py --collect-only --shard-counts 1,2,4
           done
 
