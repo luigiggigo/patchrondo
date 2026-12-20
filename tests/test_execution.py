@@ -473,6 +473,7 @@ def failure_kinds() -> set[str]:
             kinds.update(value.value for value in values if isinstance(value, ast.Constant) and isinstance(value.value, str))
     kinds.update(kind for kind, _ in providers._ERROR_KINDS)        # `classified_failure`
     kinds.update(repair.PROBLEMS)                                  # `EnvironmentBlocked(record["error_kind"])`
+    kinds.add(providers.ISOLATION_KIND)                            # named by a constant, not by a literal
     kinds.update({"agent_error", "interrupted", "timeout", "system_error"})  # defaults of AgentFailure and core._failure
     return kinds
 
@@ -491,6 +492,8 @@ class OutcomeMappingTests(unittest.TestCase):
                     "invalid_output": "INVALID_FINAL_OUTPUT", "invalid_review": "INVALID_FINAL_OUTPUT",
                     "authentication": "ENVIRONMENT_BLOCKED", "configuration": "ENVIRONMENT_BLOCKED",
                     "unsupported_option": "ENVIRONMENT_BLOCKED", "sandbox_access_denied": "PERMISSION_DENIED",
+                    "capability_isolation_unverified": "ENVIRONMENT_BLOCKED", "unauthorized_capability": "UNKNOWN",
+                    "sandbox_write_denied": "PERMISSION_DENIED", "developer_sandbox_not_confined": "ENVIRONMENT_BLOCKED",
                     "model_unavailable": "PROVIDER_ERROR", "agent_error": "PROVIDER_ERROR", "system_error": "UNKNOWN"}
         self.assertEqual({kind: str(execution.outcome_for_failure(kind)) for kind in expected}, expected)
 

@@ -142,8 +142,14 @@ Each call of a recorded step goes through `core._attempt`, in this order:
    group or a job object took the last signal; `UNVERIFIED` otherwise;
    `NOT_STARTED` when no process started, which costs no provider call), the
    seconds measured, the fingerprint after, and the usage the CLI reported
-   (`Usage.reported`: Claude's `num_turns`, Codex's tokens of
-   `turn.completed`; unknown otherwise, charged as the most allowed). An
+   (`Usage.reported`: Claude's turns, Codex's tokens of
+   `turn.completed`; unknown otherwise, charged as the most allowed). Since
+   December 20, 2026 Claude's turns are the distinct `message.id` of its
+   `assistant` lines (`ClaudeStream.turns`), one per response of the API, as
+   `--max-turns` counts them; `num_turns` counted transcript entries. A
+   result `error_max_turns` is charged at least the limit. `num_turns` is
+   used when the responses were not counted: no stream, a line that could
+   not be read, a response without an ID. No final result stays unknown. An
    answer is saved at once; a failure is saved by the pause, in the same
    write as the pause and any quota retry plan.
 

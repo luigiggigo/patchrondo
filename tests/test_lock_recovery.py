@@ -239,8 +239,11 @@ class VerdictTests(Task):
         self.process_file(pid=agent.pid, start=procinfo.identity(agent.pid), command="claude")
         check = check_lock(self.path)
         said = json.dumps(check.public()) + "\n".join(check.lines())
-        for private in (str(agent.pid), procinfo.identity(agent.pid), OTHER):
+        for private in (procinfo.identity(agent.pid), OTHER):
             self.assertNotIn(private, said)
+        # A whole number: the digits of a PID can also occur inside the run ID or the time, which are public.
+        numbers = re.findall(r"\d+", said.replace(RUN, "").replace(check.public()["taken_at"], ""))
+        self.assertNotIn(str(agent.pid), numbers)
         self.assertEqual(check.public()["run_id"], RUN)
         self.assertEqual(check.public()["processes"][0]["file"],
                          "runs/iteration-001/develop/attempt-001/developer.active-process.json")

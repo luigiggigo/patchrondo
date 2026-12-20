@@ -295,6 +295,36 @@ really wait for a 12-second reset stated by a synthetic CLI, interrupts it with
 Ctrl+C, restarts it and checks that the plan was kept and that the only further
 call came after the planned time.
 
+### Which tools a command offers (no model)
+
+`tools/provider_inventory.py` starts the installed Claude Code and Codex with
+the commands of each role in a throwaway repository and reads which tools they
+offer. It uses no model, login or quota:
+
+```bash
+python tools/provider_inventory.py               # planted configuration only
+python tools/provider_inventory.py --own-home    # also Codex with your own configuration folder
+```
+
+- The fixture plants an MCP server of the user and one of the project, and for
+  Claude Code a hook of each. A control run without the restrictions must
+  start them all. If it does not, the role's result is `NOT_RUN`: the absence
+  of something that never starts shows nothing.
+- Codex gets a model provider on this computer. It records the names of the
+  offered tools and answers with an error. Every model of the CLI's catalog is
+  asked, because the tools depend on the model.
+- Claude Code gets a configuration folder without a login. It prints its
+  `init` line and stops before any request.
+- Every other connection is sent to a proxy on this computer, which refuses it
+  and records the host. A host other than the CLI's own service is a failure.
+- `--own-home` starts Codex with your installed plugins, only after the
+  planted runs were seen to reach the local provider. Claude Code is not
+  started with your login.
+
+The exit status is 0 only when every result is `VERIFIED`, 1 after a failure
+and 2 when something was `NOT_RUN`. A result covers the CLI versions and the
+platform it prints. It admits no real call.
+
 ### Real provider check (uses plan quota)
 
 > **Blocked in this source.** The following procedure describes an authorized validation campaign once [provider isolation](STATUS.md) has been established. Authorization alone cannot admit a live call. Do not treat a refusal as a pass.

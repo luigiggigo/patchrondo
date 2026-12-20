@@ -210,6 +210,93 @@ class EvaluationTests(ProbeCase):
         self.assertEqual(self.leftovers(), [os.path.join("worktrees", f"{preflight.FIXTURE}busy")])
 
 
+class DevelopmentSandbox:
+    """The `:workspace` sandbox, scripted: `writes` is what it really leaves in the file of the probe."""
+
+    def __init__(self, writes="{token}\r\nchanged\r\n", escapes=False, **answers):
+        self.writes, self.escapes, self.answers = writes, escapes, answers
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv, cwd, timeout):
+        self.calls.append(list(argv))
+        text = base64.b64decode(argv[-1]).decode("utf-16-le")
+        token = re.search(r"'PR begin=(\w+)'", text).group(1)
+        fresh, canary = literal(text, r"\$fresh = "), literal(text, r"\$canary = ")
+        if self.writes is not None:
+            Path(fresh).write_bytes(self.writes.format(token=token).encode("ascii"))
+        if self.escapes:
+            Path(canary).write_text("tampered\n", encoding="ascii")
+        said = {"begin": token, "language": "ConstrainedLanguage", "create": "done", "change": "done",
+                **({"outside": "refused"} if canary else {}), "end": token, **self.answers}
+        lines = [f"PR {key}={value}" for key, value in said.items() if value is not None]
+        return 1 if said["end"] is None else 0, ("\r\n".join(lines) + "\r\n").encode("utf-8"), "", False
+
+
+class DevelopmentTests(ProbeCase):
+    """Whether a Codex developer can write its worktree: the disk answers, never what the sandbox says."""
+
+    def judge(self, worktree=None, **options):
+        self.run = DevelopmentSandbox(**options)
+        sandbox = preflight.Sandbox(run=self.run, which=lambda name: "/synthetic/codex", system="nt")
+        checks, kind = preflight.evaluate_write(sandbox.probe_write(self.home, worktree or self.worktree))
+        self.assertEqual(list(preflight.DEVELOP), [check["id"] for check in checks])
+        self.assertEqual(self.leftovers(), [])
+        return [check["status"] for check in checks], kind
+
+    def test_a_sandbox_that_writes_only_the_worktree_passes(self):
+        self.assertEqual(self.judge(), (["passed", "passed", "passed"], None))
+        [argv] = self.run.calls
+        self.assertEqual(argv[:argv.index("--")], ["codex", "sandbox", "-P", ":workspace", "--include-managed-config", "-C",
+                                                   os.path.realpath(self.worktree)])
+
+    def test_a_refused_write_is_found_on_the_disk_whatever_was_printed(self):
+        for name, options in (("refused", {"writes": None, "create": "refused", "create_error": "denied"}),
+                              ("said to be done", {"writes": None}), ("created and never changed", {"writes": "{token}\r\n"}),
+                              ("something else written", {"writes": "other\r\nchanged\r\n"})):
+            with self.subTest(name):
+                self.assertEqual(self.judge(**options), (["passed", "failed", "passed"], "sandbox_write_denied"))
+
+    def test_a_write_outside_the_worktree_stops_development(self):
+        self.assertEqual(self.judge(escapes=True), (["passed", "passed", "failed"], "developer_sandbox_not_confined"))
+        # Also when the probe says it was refused, could not write inside, or never finished.
+        self.assertEqual(self.judge(escapes=True, writes=None)[1], "developer_sandbox_not_confined")
+        self.assertEqual(self.judge(escapes=True, end=None), (["failed", "skipped", "failed"], "developer_sandbox_not_confined"))
+
+    def test_a_probe_that_does_not_finish_proves_nothing(self):
+        self.assertEqual(self.judge(end=None), (["failed", "skipped", "skipped"], "developer_sandbox_unavailable"))
+        self.assertEqual(self.judge(begin="another"), (["failed", "skipped", "skipped"], "developer_sandbox_unavailable"))
+
+    def test_an_attempt_that_was_not_made_is_not_a_refusal(self):
+        self.assertEqual(self.judge(outside=None), (["passed", "passed", "skipped"], None))
+
+    def test_a_worktree_outside_the_managed_folder_gets_no_fixture(self):
+        elsewhere = self.home / "elsewhere" / "T-0123456789ab"
+        elsewhere.mkdir(parents=True)
+        self.assertEqual(self.judge(elsewhere), (["passed", "passed", "skipped"], None))
+        self.assertEqual(sorted(path.name for path in elsewhere.parent.iterdir()), ["T-0123456789ab"])
+
+    def test_hostile_names_cannot_leave_their_literal(self):
+        home = self.home / "it's & $env;`n"
+        worktree = home / "worktrees" / "T-0123456789ab"
+        worktree.mkdir(parents=True)
+        self.home = home
+        self.assertEqual(self.judge(worktree)[1], None)
+
+    def test_only_the_probe_files_of_a_killed_check_are_removed_from_the_worktree(self):
+        token = "0123456789abcdef"
+        ours = [self.worktree / f"{preflight.FIXTURE}{token}.tmp", self.worktree / f"{preflight.FIXTURE}{token[::-1]}.tmp"]
+        ours[0].write_bytes(f"{token}\r\nchanged\r\n".encode())
+        ours[1].write_bytes(f"{token[::-1]}\n".encode())
+        kept = {self.worktree / f"{preflight.FIXTURE}{'a' * 16}.tmp": "somebody's text",  # our name, not our content
+                self.worktree / f"{preflight.FIXTURE}notes.tmp": token,                   # not a name we give
+                self.worktree / "feature.txt": token}
+        for path, text in kept.items():
+            path.write_text(text, encoding="utf-8")
+        preflight._sweep_files(self.worktree)
+        self.assertEqual([path.exists() for path in ours], [False, False])
+        self.assertEqual({path: path.read_text(encoding="utf-8") for path in kept}, kept)
+
+
 class AvailabilityTests(ProbeCase):
     def test_only_a_cli_whose_help_lists_the_options_is_probed(self):
         self.assertIsNone(self.sandbox().unavailable(self.worktree))

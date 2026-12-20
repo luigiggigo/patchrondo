@@ -60,7 +60,7 @@ VERIFY_TIMEOUT_SECONDS = 180
 QUICK_TITLE = 80
 ENVIRONMENT_FIELDS = ("status", "stage", "error_kind", "cause", "message", "provider", "repair", "repair_available",
                       "repair_applied", "requires_user_action", "checked_at")
-CONFIRMABLE_REPAIRS = {"git_trust"}  # repairs that are a decision of the user and never run unattended
+CONFIRMABLE_REPAIRS = {"git_trust", "acl_write"}  # repairs that are a decision of the user and never run unattended
 EVIDENCE_PAGE = 50          # records of one page of the evidence explorer
 EVIDENCE_PAGE_LIMIT = 200
 EXPORTS_AT_ONCE = 2         # evidence bundles built at the same time; each is held in memory, within `bundle`'s limits

@@ -14,7 +14,7 @@ shows it as the first step of the workflow, *Prepare*.
 |---|---|
 | Agents | The CLI of the developer and of the reviewer is installed and logged in (its own status command; no prompt). |
 | Project | The task worktree exists and Git accepts it. |
-| Safe environment | With a Codex reviewer: the folders are readable by the review sandbox and, on native Windows, the sandbox itself is asked. |
+| Safe environment | With a Codex reviewer: the folders are readable by the review sandbox and, on native Windows, the sandbox itself is asked. With a Codex developer, on native Windows: its sandbox can change the task's copy and nothing beside it. |
 
 On native Windows the last stage runs the sandbox self-check of the installed
 Codex CLI in the task worktree and compares its answers with the disk: the
@@ -42,6 +42,8 @@ Everything else is a stop with an explanation, never a workaround:
 |---|---|---|
 | Codex cannot read the project yet | The repair could not be applied or did not help | **Repair automatically** tries again and resumes |
 | Git does not trust this project folder | Git reports "dubious ownership" | **Trust this folder and continue**, after a confirmation: that folder and the task's copy are recorded as trusted for your user, never a wildcard |
+| Codex cannot change the project copy yet | Windows does not let the development sandbox write in the task's copy. Seen where the state folder was created with Python 3.13 | **Allow this copy and continue**, after a confirmation: your user gets write and delete access to this task's copy only |
+| Codex could not start its protected environment / The development environment is not confined | The development sandbox did not run, or it could change a file outside the copy | Nothing is sent to the developer; update the CLI or its configuration |
 | An agent is not installed / Login required | The CLI is missing or logged out | Install it or run its login command, then resume |
 | The review environment is not read-only | The sandbox could change files | Nothing is sent to the reviewer; update the CLI or its configuration |
 | Claude ran out of turns | `error_max_turns` | Raise the limit or narrow the task; this is not a usage limit and is never retried by itself |

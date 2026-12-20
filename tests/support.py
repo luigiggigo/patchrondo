@@ -264,7 +264,8 @@ if plan.get("refuse_stream") and live:
     sys.exit(2)
 words = plan.get("says", [f"Working as {role} — in corso."])
 if provider == "claude":
-    say({"type": "system", "subtype": "init", "model": "synthetic-model", "tools": ["Read", "Write"]})
+    say({"type": "system", "subtype": "init", "model": "synthetic-model", "mcp_servers": [],
+         "tools": args[args.index("--tools") + 1].split(",")})
 else:
     say({"type": "thread.started", "thread_id": "synthetic"})
     say({"type": "turn.started"})

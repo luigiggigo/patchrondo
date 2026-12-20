@@ -4,6 +4,52 @@
 
 December 20, 2026 — Added a [documentation index](docs/README.md), operational status, setup walkthroughs, diagnostic references and an offline documentation check. The user guide, architecture and validation indexes retain earlier section links.
 
+December 20, 2026 — Phase 2.5 Steps 15C.2B and 15C.2C, and the follow-up of
+15C.2A. Real calls stay blocked: nothing below was confirmed with an
+authorized call.
+
+- **Codex commands switch off what reaches past the task.** Measured without
+  a model: with `--ignore-user-config` alone, codex-cli 0.161.0 and 0.160.1
+  still offered MCP resources from installed plugins, web search, goals and,
+  for the newer models, tools that start other agents. Every developer, reviewer and
+  verification command now passes `features.<name>=false` for connectors,
+  plugins, hooks, browsers, delegation and the like, `agents.enabled=false`,
+  and `web_search="disabled"` unless you chose another mode. An unset *Web
+  search* therefore means none; before, it meant the CLI's own default.
+- **Claude Code must start with the tools of the role.** The step reads the
+  first `init` line. A tool the role was not given, an MCP server, a plugin
+  that is not built in, or a line that does not say, stops the call with
+  `unauthorized_capability`. The same holds for any tool used outside the
+  role's list, not only MCP and delegation.
+- **`tools/provider_inventory.py`** shows which tools each command offers,
+  without a model, a login or quota, against planted integrations that must
+  start in a control run. See [testing](docs/TESTING.md#which-tools-a-command-offers-no-model).
+- **A Codex developer's sandbox is checked before it is called** (native
+  Windows). With Python 3.13 the state folders name your user only through
+  OWNER RIGHTS, which the sandbox does not count: Codex could not change one
+  file. The check now writes in the worktree from inside that sandbox and
+  tries a file beside it. `sandbox_write_denied` offers one change, only after
+  you confirm it for that task: write and delete access for your user on that
+  worktree. `developer_sandbox_unavailable` and
+  `developer_sandbox_not_confined` stop without a repair.
+- **Claude turns are counted from the responses of the API**, by the ID their
+  lines share, as `--max-turns` counts them. `num_turns` counted entries of
+  the transcript, so a call of 2 turns was charged as 8. A call that reached
+  its limit is charged at least the limit. Without live activity, or with a
+  line that cannot be read, the former number is charged. Recorded calls keep
+  what they were charged.
+- **Fixed:** `unauthorized_capability` and `capability_isolation_unverified`
+  had no outcome of their own in the execution record and no explanation on
+  the task page. A test of the dashboard could mistake part of a run ID for a
+  process number, and the test of the demo started the installed `claude` and
+  `codex` to ask their version and login. The last check of a resume command
+  had no test of its own since `18c7585`.
+
+December 20, 2026 — Phase 3, Steps 01 and 02: an [audit of the
+source](docs/phase3/audit.md) with a gap matrix, a storage decision and the
+coverage of the acceptance cases. Documentation only: no behavior changes, and
+nothing of Phase 3 is implemented.
+
 November 26, 2026 — Step 15C.2A containment pauses real provider calls while
 effective external capability isolation is unverified. The environment report
 identifies the blocked provider. See the [validation record](docs/REVIEW.md).

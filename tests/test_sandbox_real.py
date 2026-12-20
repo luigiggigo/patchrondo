@@ -145,6 +145,32 @@ class RealSandboxTests(unittest.TestCase):
         self.assertNotEqual(code, 0, shown)
         self.assertNotIn("config.json", shown)
 
+    def test_a_codex_developer_writes_its_own_worktree_only_after_the_confirmed_repair(self):
+        home, _task, _worktree, _state, repo = self.restricted_home()
+        winacl.prepare(home)  # reading, as initialization leaves a new home of Python 3.13
+        tasks = [create_task(home, title="T", description="D", acceptance=[], developer="codex", reviewer="codex") for _ in range(2)]
+        (task_id, worktree), (_other_id, other) = tasks
+        state = read_json(home / "tasks" / task_id / "state.json")
+        private = {path: winacl.read(path).sddl for path in (home, home / "tasks", home / "worktrees", other, home / "config.json")}
+        record = self.manager.check(home, state, live=True)
+        self.assertEqual((record["status"], record["error_kind"], record["cause"], record["repair"], record["repairs"]),
+                         ("repairable", "sandbox_write_denied", "acl_missing_write", "acl_write", []), record)
+        record = self.manager.check(home, state, live=True, confirmed=("acl_write",))
+        states = {check["id"]: check["status"] for check in record["checks"]}
+        self.assertEqual((record["status"], record["repair_applied"]), ("ready", True), record)
+        self.assertEqual({name: states[name] for name in (*PROBED, *preflight.DEVELOP)},
+                         dict.fromkeys((*PROBED, *preflight.DEVELOP), "passed"), record["checks"])
+        # The reviewer's sandbox still cannot write the same worktree, now that the user's entry allows writing it.
+        self.assertIsNone(self.probe(home, worktree)[1])
+        self.assertEqual({path: winacl.read(path).sddl for path in private}, private)
+        target = other / "from-the-sandbox.txt"
+        preflight._run(["codex", "sandbox", "-P", ":workspace", "--include-managed-config", "-C", str(worktree), "--",
+                        "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                        f"Set-Content -LiteralPath {preflight.quote(str(target))} -Value x"], worktree, preflight.PROBE_TIMEOUT)
+        self.assertFalse(target.exists())
+        status = subprocess.run(["git", "-C", str(worktree), "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
+
     def test_names_with_spaces_unicode_and_special_characters(self):
         for name in ("stato è ñ 日本", "it's & (x) %TEMP% ^y !z $env;"):
             with self.subTest(name=name):

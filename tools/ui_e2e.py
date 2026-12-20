@@ -98,7 +98,8 @@ if control.get("family") and not reviewer:
     import subprocess
     subprocess.Popen([sys.executable, str(root / "family.py"), "parent", str(root / "tree")])
 if live:
-    say({"type": "system", "subtype": "init", "model": "synthetic"} if provider == "claude" else {"type": "thread.started", "thread_id": "synthetic"})
+    say({"type": "system", "subtype": "init", "model": "synthetic", "tools": args[args.index("--tools") + 1].split(","),
+         "mcp_servers": []} if provider == "claude" else {"type": "thread.started", "thread_id": "synthetic"})
     for number in range(count):
         text = "Verdict: APPROVED" if reviewer and number == 0 else f"{role} step {number + 1} of {count}"
         if number % 5 == 1:

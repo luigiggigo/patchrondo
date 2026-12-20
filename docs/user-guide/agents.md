@@ -31,7 +31,7 @@ what it does and the option it becomes:
 | Model | `--model` (alias or full name), `--effort`, `--fallback-model` | `--model`, reasoning effort as `-c model_reasoning_effort=…` |
 | Execution and permissions | `--permission-mode` (`dontAsk`, `acceptEdits`, `plan`, `auto`) | `--sandbox`, `--ask-for-approval`, `--ignore-user-config` (always applied) |
 | Limits | `--max-turns`, `--max-budget-usd`, step timeout | step timeout |
-| Folders and tools | `--tools`, deny rules, `--add-dir`, `--strict-mcp-config` with MCP tools denied | web search (`-c web_search=…`), `--add-dir` |
+| Folders and tools | `--tools`, deny rules, `--add-dir`, `--strict-mcp-config` with MCP tools denied | web search (`-c web_search=…`, off unless you choose a mode), `--add-dir`; plugins, connectors, hooks and delegation always off |
 | Prompt | `--append-system-prompt`, extra instructions | extra instructions |
 | Session and streaming | keep or drop the CLI's session transcript, live activity | ephemeral session, live activity |
 | Configuration | | `-c key=value` overrides |

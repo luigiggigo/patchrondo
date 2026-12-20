@@ -61,11 +61,16 @@ export const ERRORS = {
   model_unavailable: { title: "The model is not available", help: "The provider refused the model this step was configured with: it may not exist, or your plan may not include it. Choose another model in Agents and press Test configuration; then use “Use the current settings” on this page and resume." },
   unsupported_option: { title: "The CLI did not accept an option", help: "The installed CLI stopped at one of the options of this step, before anything was sent to a model. Open Agents, press Test configuration to see which setting it is, change it or update the CLI; then use “Use the current settings” on this page and resume." },
   max_turns: { title: "Claude ran out of turns", help: "Claude used all the turns allowed for one step without finishing. This is not a usage limit, so nothing retries by itself. Raise “Claude turns per step” in Settings → Workflow or make the task smaller, then resume." },
+  capability_isolation_unverified: { title: "Real agent calls are blocked in this version", help: "PatchRondo cannot yet confirm which external tools an agent CLI can reach, so it starts no real call. Nothing was sent to a model. Logging in again or retrying does not change this." },
+  unauthorized_capability: { title: "The agent had a tool it may not use", help: "The CLI started with, or used, a tool this role was not given, so the call was stopped and its answer was not used. If the tool was used, what it did is not known: look for its effects before you resume." },
   sandbox_access_denied: { title: "Codex cannot read the project yet", help: "A small fix is needed so that Codex can read the copy of the project made for this task." },
   sandbox_cwd_unavailable: { title: "Codex would start in the wrong folder", help: "A small fix is needed so that Codex starts inside the copy of the project made for this task." },
   sandbox_not_read_only: { title: "The review environment is not read-only", help: "The reviewer could change files here, so the review was not started and nothing was sent to Codex. Update Codex CLI or check the sandbox setting in its configuration, then resume." },
   sandbox_unverified: { title: "The review environment could not be confirmed", help: "PatchRondo could not prove that the reviewer is unable to change files, so the review was not started. Update Codex CLI, then resume." },
   sandbox_unavailable: { title: "Codex could not start its protected environment", help: "The review needs the protected environment of Codex and it did not start on this computer. Nothing was sent to Codex. Update Codex CLI, then resume." },
+  sandbox_write_denied: { title: "Codex cannot change the project copy yet", help: "The protected environment of Codex may not write in the copy of the project made for this task. You can allow it for this copy, and only this one." },
+  developer_sandbox_unavailable: { title: "Codex could not start its protected environment", help: "The development step needs the protected environment of Codex and it did not start on this computer. Nothing was sent to Codex. Update Codex CLI, then resume." },
+  developer_sandbox_not_confined: { title: "The development environment is not confined", help: "The developer could change files outside the copy of the project, so development was not started and nothing was sent to Codex. Update Codex CLI or check the sandbox setting in its configuration, then resume." },
   sandbox_git_failed: { title: "Codex cannot use Git in its protected environment", help: "Nothing was sent to Codex. The technical details below show what Git answered." },
   git_dubious_ownership: { title: "Git does not trust this project folder", help: "The folder belongs to another user of this computer, so Git refuses to work in it. If the project is yours, you can tell Git to trust this folder, and only this one." },
   cli_missing: { title: "An agent is not installed", help: "Install it as shown in Settings → Agents, then resume. No agent was called." },
@@ -187,6 +192,8 @@ export const PAUSE_REASONS = {
   sandbox_access_denied: "Codex cannot read the project", sandbox_cwd_unavailable: "Codex would start in the wrong folder",
   sandbox_not_read_only: "the review environment is not read-only", sandbox_unverified: "the review environment could not be confirmed",
   sandbox_unavailable: "Codex could not start its protected environment", sandbox_git_failed: "Git does not work in the review environment",
+  sandbox_write_denied: "Codex cannot change the project copy", developer_sandbox_unavailable: "Codex could not start its protected environment",
+  developer_sandbox_not_confined: "the development environment is not confined",
   git_dubious_ownership: "Git does not trust the project folder", cli_missing: "an agent is not installed",
   awaiting_validation: "criteria wait for a verification", awaiting_authorization: "criteria wait for your authorization",
   acceptance_unreadable: "the saved criteria cannot be read", completion_refused: "the completion gate refused",
@@ -237,7 +244,8 @@ export const WINDOW_CAUSES = {
   evidence_contradicted: "records disagree about the same files", not_conclusive: "a check proved nothing either way",
   verification_not_run: "nothing was verified in it", verification_not_applicable: "what was verified is about other files",
 };
-const REPAIRS = { acl: "access to the project for the reviewer", git_trust: "Git trust for this project folder" };
+const REPAIRS = { acl: "access to the project for the reviewer", git_trust: "Git trust for this project folder",
+  acl_write: "write access to the task's copy for the developer" };
 const REPAIR_OUTCOMES = { applied: ["Fixed", "ok"], unchanged: ["Already in place", "neutral"], rolled_back: ["Could not fix; put back as it was", "warn"],
   failed: ["Could not fix", "warn"] };
 

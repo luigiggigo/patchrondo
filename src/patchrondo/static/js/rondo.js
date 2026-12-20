@@ -116,6 +116,7 @@ export function taskMessage(task, state) {
       if (prepare.state === "problem") {
         if (prepare.record.repair === "acl") return { mood: "attention", text: "A small fix is needed so that Codex can read the project. Press Repair automatically and I'll take care of it." };
         if (prepare.record.repair === "git_trust") return { mood: "attention", text: "Git does not trust this project folder. If the project is yours, I can tell Git to trust it — only this folder." };
+        if (prepare.record.repair === "acl_write") return { mood: "attention", text: "Codex can't write in the copy of the project I made for this task. If you agree, I can allow it — only this copy." };
         return { mood: "attention", text: `${error?.title || "The preparation stopped"}. I stopped before calling the agent, so nothing was used.` };
       }
       return { mood: "attention", text: error ? `${error.title}. ${error.help}` : "Paused. Resume picks up from the last checkpoint." };

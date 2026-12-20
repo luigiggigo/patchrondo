@@ -374,7 +374,7 @@ class ClaudeStreamTests(unittest.TestCase):
         target = str(self.root / "src" / "app.py")
         return lines(
             {"type": "system", "subtype": "init", "model": "claude-test", "cwd": str(self.root), "tools": ["Read", "Edit"],
-             "apiKeySource": "none", "mcp_servers": [{"name": "private-server"}]},
+             "apiKeySource": "none", "mcp_servers": []},
             {"type": "assistant", "message": {"content": [
                 {"type": "thinking", "thinking": "PRIVATE-REASONING step by step", "signature": "sig"},
                 {"type": "text", "text": "I will read the file — è così."},

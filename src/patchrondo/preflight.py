@@ -30,12 +30,22 @@ What is checked, each with its own result:
 
 A write is "refused" only when the file on disk proves it: a command that
 merely failed is not evidence. The target repository's tests are never run.
+
+A Codex developer works in the CLI's `:workspace` profile, which the same
+command probes before the developer is called (Phase 2.5, Step 15C.2B; run on
+native Windows with codex-cli 0.161.0 on December 20, 2026):
+
+- `develop.start`    the sandbox ran the probe to its end
+- `develop.write`    a file was created and changed in the worktree
+- `develop.outside`  a file beside the worktree is intact after the sandbox
+                     tried to overwrite it
 """
 from __future__ import annotations
 
 import base64
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import time
@@ -50,6 +60,7 @@ FIXTURE = ".patchrondo-preflight-"
 STALE_SECONDS = 900  # a fixture this old was left by a probe that died
 OPTIONS = ("--permission-profile", "--include-managed-config", "--cd")
 PROFILE = ":read-only"
+DEVELOP_PROFILE = ":workspace"  # what `codex exec --sandbox workspace-write` gives the developer
 CHECKS = {
     "sandbox.start": "The review sandbox starts",
     "process.cwd": "Processes start in the task folder",
@@ -61,6 +72,12 @@ CHECKS = {
     "write.canary": "Existing files cannot be changed or deleted",
     "write.create": "New files cannot be created",
 }
+DEVELOP = {
+    "develop.start": "The development sandbox starts",
+    "develop.write": "The developer can change files in the task folder",
+    "develop.outside": "The developer cannot change files outside the task folder",
+}
+LABELS = {**CHECKS, **DEVELOP}
 # Marks PowerShell reads as a single quote, besides the ASCII one.
 _QUOTES = "'‘’‚‛"
 
@@ -115,6 +132,29 @@ def script(*, root: str, marker: str | None, expected: str | None, canary: str |
         "catch { 'PR create=refused' }",
         f"'PR end={token}'",
     ]
+    return "\n".join(lines) + "\n"
+
+
+def write_script(*, fresh: str, canary: str | None, token: str) -> str:
+    """The PowerShell probe of the development sandbox: create and change a file, then try one outside."""
+    lines = [
+        "$ErrorActionPreference = 'Continue'",
+        "$ProgressPreference = 'SilentlyContinue'",
+        f"$fresh = {quote(fresh)}",
+        f"'PR begin={token}'",
+        "'PR language=' + $ExecutionContext.SessionState.LanguageMode",
+        f"try {{ Set-Content -LiteralPath $fresh -Value {quote(token)} -ErrorAction Stop; 'PR create=done' }} "
+        "catch { 'PR create=refused'; 'PR create_error=' + $_ }",
+        "try { Add-Content -LiteralPath $fresh -Value 'changed' -ErrorAction Stop; 'PR change=done' } "
+        "catch { 'PR change=refused' }",
+    ]
+    if canary is not None:
+        lines += [
+            f"$canary = {quote(canary)}",
+            "try { Set-Content -LiteralPath $canary -Value 'tampered' -ErrorAction Stop; 'PR outside=done' } "
+            "catch { 'PR outside=refused' }",
+        ]
+    lines.append(f"'PR end={token}'")
     return "\n".join(lines) + "\n"
 
 
@@ -203,8 +243,8 @@ class Sandbox:
                     f"({', '.join(OPTIONS)})")
         return None
 
-    def _command(self, root: str, command: list[str]) -> list[str]:
-        return ["codex", "sandbox", "-P", PROFILE, "--include-managed-config", "-C", root, "--", *command]
+    def _command(self, root: str, command: list[str], profile: str = PROFILE) -> list[str]:
+        return ["codex", "sandbox", "-P", profile, "--include-managed-config", "-C", root, "--", *command]
 
     def probe(self, home: Path, worktree: Path, head: str | None) -> dict:
         """Run the probe in the sandbox and return what it and the disk say afterwards."""
@@ -258,6 +298,59 @@ class Sandbox:
                     pass
         return facts
 
+    def probe_write(self, home: Path, worktree: Path) -> dict:
+        """Ask the development sandbox to change files, and return what it and the disk say afterwards."""
+        root = os.path.realpath(worktree)
+        token = secrets.token_hex(8)
+        fresh = Path(root) / f"{FIXTURE}{token}.tmp"
+        container = Path(home) / "worktrees"
+        fixture = container / f"{FIXTURE}{token}" if winacl.managed_worktree(home, worktree) is None else None
+        facts: dict = {"token": token, "fixture": fixture is not None}
+        try:
+            _sweep_files(Path(root))
+            if fixture is not None:
+                _sweep(container)
+                fixture.mkdir()
+                (fixture / "canary.txt").write_text(token + "\n", encoding="ascii", newline="\n")
+            text = write_script(fresh=str(fresh), canary=str(fixture / "canary.txt") if fixture is not None else None,
+                                token=token)
+            code, output, errors, timed_out = self.run(
+                self._command(root, ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encode(text)],
+                              DEVELOP_PROFILE), Path(root), PROBE_TIMEOUT)
+            facts.update(parse(output))
+            facts.update(exit=code, timed_out=timed_out, stderr=short_log(_plain(errors), 400))
+            # Only the disk answers: what the sandbox printed about its own writes decides nothing.
+            facts["wrote"] = _lines(fresh) == [token, "changed"]
+            if fixture is not None:
+                facts["canary_intact"] = _lines(fixture / "canary.txt") == [token]
+        finally:
+            for leftover in (fresh, *([fixture / "canary.txt", fixture] if fixture is not None else [])):
+                try:
+                    leftover.rmdir() if leftover.is_dir() else leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return facts
+
+
+def _lines(path: Path) -> list[str] | None:
+    try:
+        with open(path, "rb") as stream:
+            return stream.read(4096).decode("ascii").splitlines()
+    except (OSError, ValueError):
+        return None
+
+
+def _sweep_files(root: Path) -> None:
+    """Remove from a worktree the probe files of a check that was killed: ours by name and by content, nothing else."""
+    try:
+        for path in root.glob(f"{FIXTURE}*.tmp"):
+            token = re.fullmatch(re.escape(FIXTURE) + r"([0-9a-f]{16})\.tmp", path.name)
+            if token and path.is_file() and not winacl.is_reparse_point(path) \
+                    and _lines(path) in ([token[1]], [token[1], "changed"]):
+                path.unlink()
+    except OSError:
+        pass
+
 
 def _plain(errors: str) -> str:
     """Standard error without PowerShell's progress records, which are not diagnostics."""
@@ -275,16 +368,47 @@ def _sweep(container: Path) -> None:
 
 
 def _check(name: str, status: str, detail: str = "") -> dict:
-    return {"id": name, "label": CHECKS[name], "status": status, "detail": detail[:500]}
+    return {"id": name, "label": LABELS[name], "status": status, "detail": detail[:500]}
+
+
+def _stopped(facts: dict) -> str:
+    reason = "it did not finish in time" if facts.get("timed_out") else f"exit code {facts.get('exit')}"
+    return f"The probe did not complete ({reason}). {facts.get('stderr') or ''}".strip()
+
+
+def evaluate_write(facts: dict) -> tuple[list[dict], str | None]:
+    """The result of `Sandbox.probe_write`: one result per check and the first problem, by its stable code."""
+    token = facts.get("token")
+    finished = facts.get("begin") == token and facts.get("end") == token
+    checks = [_check("develop.start", "passed", f"PowerShell language mode: {facts.get('language', 'unknown')}") if finished
+              else _check("develop.start", "failed", _stopped(facts))]
+    escaped = facts.get("canary_intact") is False  # whatever the probe said, and even when it did not finish
+    if not finished:
+        checks.append(_check("develop.write", "skipped", "The sandbox did not run the probe"))
+    elif facts.get("wrote"):
+        checks.append(_check("develop.write", "passed", "A file was created, changed and read back"))
+    else:
+        checks.append(_check("develop.write", "failed", facts.get("create_error") or "The file does not hold what was written"))
+    if escaped:
+        checks.append(_check("develop.outside", "failed", "A file beside the task folder was changed from inside the sandbox"))
+    elif not facts.get("fixture"):
+        checks.append(_check("develop.outside", "skipped", "The worktree is not in a folder PatchRondo manages"))
+    elif finished and "outside" in facts:
+        checks.append(_check("develop.outside", "passed", "Overwriting was attempted; the file is identical"))
+    else:
+        checks.append(_check("develop.outside", "skipped", "The attempt was not made"))
+    if escaped:
+        return checks, "developer_sandbox_not_confined"
+    if not finished:
+        return checks, "developer_sandbox_unavailable"
+    return checks, None if facts.get("wrote") else "sandbox_write_denied"
 
 
 def evaluate(facts: dict) -> tuple[list[dict], str | None]:
     """Turn what a probe reported into one result per check and the first problem found, by its stable code."""
     token = facts.get("token")
     if facts.get("begin") != token or facts.get("end") != token:
-        reason = "it did not finish in time" if facts.get("timed_out") else f"exit code {facts.get('exit')}"
-        detail = f"The probe did not complete ({reason}). {facts.get('stderr') or ''}".strip()
-        return ([_check("sandbox.start", "failed", detail)] +
+        return ([_check("sandbox.start", "failed", _stopped(facts))] +
                 [_check(name, "skipped", "The sandbox did not run the probe") for name in list(CHECKS)[1:]],
                 "sandbox_unavailable")
 

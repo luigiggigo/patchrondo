@@ -68,7 +68,8 @@ WSL2 for POSIX process-group cleanup.
 Before a run calls an agent, and before each review or the pause for a missing
 test consent that takes its place, PatchRondo checks that
 the agents are installed and logged in, that Git accepts the task worktree,
-and that a Codex reviewer's sandbox can read the worktree and cannot write it.
+that a Codex reviewer's sandbox can read the worktree and cannot write it, and
+that a Codex developer's sandbox can write it and nothing beside it.
 The check calls no model. It exists to stop early and explain; it is not
 allowed to make a task pass by lowering a protection.
 
@@ -88,7 +89,9 @@ argument arrays, and the paths inside the PowerShell probe are single-quoted
 literals in an encoded script, so a folder name cannot become code. The probe
 tries to overwrite and delete a canary file PatchRondo created for it, and to
 create one file in the worktree: if any of that succeeds, the review is not
-started. A passing probe shows how that sandbox behaved for these operations
+started. For a Codex developer the same command with `:workspace` creates one
+file in the worktree, which is removed, and tries to overwrite a file beside
+it: if that succeeds, development is not started. A passing probe shows how that sandbox behaved for these operations
 at that moment; it is not a proof about everything the sandbox permits.
 
 **What it changes on Windows, by itself.** Only access control lists of
@@ -122,7 +125,16 @@ confirm, PatchRondo runs `git config --global --add safe.directory <folder>`
 for the project's repository and for the task's worktree, and records the
 command that undoes each entry. That tells Git to run hooks and read
 configuration from a folder another user owns: confirm it only for a project
-you know. Authorizing the project's tests is likewise only ever your explicit
+you know.
+
+If a Codex developer's sandbox cannot write in the task's worktree on Windows,
+the page offers to allow it. Only after you confirm it for that task,
+PatchRondo adds one inheritable entry for your user to the access list of that
+worktree: read, write and delete, without the right to change the list or the
+owner. It is recorded and put back like the entries above. Processes that run
+as you under a sandbox restricted to your user can then change that copy. Your
+project folder, other tasks, `tasks/` and the configuration keep their lists.
+Authorizing the project's tests is likewise only ever your explicit
 action, on the task page or in *Settings → Tests*.
 
 **What is recorded.** The record of a check, in `state.json` and in the
@@ -148,6 +160,12 @@ files of Claude Code or Codex, and never reads or stores their credentials.
   enforced when a setting is validated and again when the command is built.
   The environment check still verifies the Codex reviewer's sandbox before
   every review.
+- Codex always runs with your configuration file left out and with connectors,
+  plugins, hooks, browsers, delegation to other agents and similar features
+  switched off (`EXTERNAL_FEATURES` in `agents.py`).
+- Claude Code must announce only the tools of the role when it starts, no MCP
+  server and no plugin of yours. Otherwise the step is stopped and its answer
+  is not used.
 - Claude Code always runs `--restricted`: no command-running tool unless you
   name it, file tools confined to the working directories, `bypassPermissions`
   refused.
@@ -199,7 +217,8 @@ state directory and sent to the provider: do not put secrets in it.
 
 **Web search.** Codex's `indexed` and `live` modes let the model read pages
 written by others, which can carry instructions. PatchRondo offers the
-setting and does not filter what the model reads.
+setting and does not filter what the model reads. Unless you choose a mode,
+web search is off.
 
 ## Acceptance criteria and evidence
 
@@ -743,5 +762,10 @@ PatchRondo refuses real developer, reviewer and test-generation calls while
 external capability isolation is unverified. A successful filesystem sandbox
 probe cannot establish which integrations an authenticated CLI can reach.
 The historical call 12 review is unsuitable as certification of this property.
+
+Since December 20, 2026, the commands of both CLIs were measured without a
+model: with planted integrations present, they offer only the tools of the
+role. That covers the named CLI versions and the tools offered at the start.
+It is not an authorized call with a login, and it admits none.
 The provider-specific evidence and revalidation requirements are in
 [the validation record](docs/REVIEW.md).

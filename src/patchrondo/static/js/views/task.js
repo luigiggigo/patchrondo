@@ -194,22 +194,33 @@ function technicalDetails(record) {
         entry.error ? h("div", { class: "mono muted break" }, entry.error) : null))))] : null);
 }
 
+// The repairs that are the user's decision: what is asked before one is made. The backend refuses any other name.
+const DECISIONS = {
+  git_trust: {
+    title: "Trust this project folder?", confirmLabel: "Trust this folder and continue", iconName: "shield",
+    body: () => [
+      h("p", {}, "Git refuses to work in a folder that belongs to another user of this computer, to protect you from projects you did not create."),
+      h("p", {}, "If this project is yours, PatchRondo can add this project folder and the task's copy of it to the folders Git trusts for your user. ",
+        h("strong", {}, "No other folder is added, and nothing is run as administrator.")),
+    ],
+  },
+  acl_write: {
+    title: "Let Codex change this task's copy?", confirmLabel: "Allow this copy and continue", iconName: "shield",
+    body: () => [
+      h("p", {}, "Codex develops inside a protected environment that acts as your user. Windows does not let it write in the copy of the project made for this task."),
+      h("p", {}, "PatchRondo can give your user write and delete access to this copy. ",
+        h("strong", {}, "Your project folder, other tasks and PatchRondo's own records are not changed, no other user gets access, and nothing is run as administrator.")),
+      h("p", { class: "muted" }, "The previous access list is saved with the task and put back if the change does not work."),
+    ],
+  },
+};
+
 async function repair(el, task, record) {
-  const trust = record.repair === "git_trust";
-  if (trust) {
-    const ok = await confirm({
-      title: "Trust this project folder?", confirmLabel: "Trust this folder and continue", iconName: "shield",
-      body: [
-        h("p", {}, "Git refuses to work in a folder that belongs to another user of this computer, to protect you from projects you did not create."),
-        h("p", {}, "If this project is yours, PatchRondo can add this project folder and the task's copy of it to the folders Git trusts for your user. ",
-          h("strong", {}, "No other folder is added, and nothing is run as administrator.")),
-      ],
-    });
-    if (!ok) return;
-  }
+  const decision = DECISIONS[record.repair];
+  if (decision && !(await confirm({ ...decision, body: decision.body() }))) return;
   await busy(el, async () => {
     try {
-      const result = await api.post(`/api/projects/${task.project}/tasks/${task.id}/repair`, { confirm: trust ? ["git_trust"] : [], resume: true });
+      const result = await api.post(`/api/projects/${task.project}/tasks/${task.id}/repair`, { confirm: decision ? [record.repair] : [], resume: true });
       if (result.ready && result.run) toast("Fixed and checked again. The task is running.");
       else if (result.ready) toast(`Fixed and checked again. ${result.run_error || "Resume when you are ready."}`, { tone: result.run_error ? "warn" : "ok" });
       else toast("The fix did not work. The technical details show what was tried.", { tone: "warn" });
@@ -220,7 +231,7 @@ async function repair(el, task, record) {
 // A problem found while preparing: what it means, and the one action that addresses it.
 function environmentCard(task, record, error) {
   const guided = record.repair_available && task.runtime.can_start;
-  const go = guided ? button(record.repair === "git_trust" ? "Trust this folder and continue" : "Repair automatically",
+  const go = guided ? button(DECISIONS[record.repair]?.confirmLabel || "Repair automatically",
     { variant: "primary", iconName: "shield", onClick: () => repair(go, task, record) }) : null;
   const provider = state.providers?.providers?.[record.provider];
   const command = record.error_kind === "authentication" ? provider?.login_command : null;

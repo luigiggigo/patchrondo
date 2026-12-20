@@ -273,22 +273,37 @@ def _claude_text(body: str, observed_at: datetime | None = None, stderr: str = "
     return body if text is None else text
 
 
-def _claude_turns(final) -> int | None:
-    """The `num_turns` of Claude's result, given the parsed object of a stream or the text of a single-result output."""
+def _claude_turns(final, counted: int | None = None, limit: int = 0) -> int | None:
+    """The turns one Claude call used; None when its result does not report any.
+
+    `final` is the parsed result of a stream or the text of a single-result
+    output. `counted` is the number of API responses the stream showed
+    (`streams.ClaudeStream.turns`), which is what `--max-turns` limits; it
+    replaces the result's `num_turns`, which counts transcript entries and is
+    higher. A call the CLI itself ended at its limit used at least `limit`,
+    whatever was seen of it. Without a count (live activity off, a line that
+    could not be read) `num_turns` stands: the budget is then charged more
+    than was used, never less.
+    """
     if isinstance(final, str):
         try:
             final = json.loads(final)
         except json.JSONDecodeError:
             return None
     turns = final.get("num_turns") if isinstance(final, dict) else None
-    return turns if type(turns) is int and turns >= 0 else None
+    if type(turns) is not int or turns < 0:
+        return None
+    if counted is None:
+        return turns
+    return max(counted, limit) if _claude_subtype(final) == CLAUDE_TURN_LIMIT else counted
 
 
 class Observation:
     """What one call showed PatchRondo, for the record of its attempt (`core._attempt`). It decides nothing.
 
-    `launch` follows the process (`process.Launch`); `turns` is the
-    `num_turns` of Claude's own final result and `tokens` the input and
+    `launch` follows the process (`process.Launch`); `turns` is what Claude's
+    call used of its turn limit (`_claude_turns`: the API responses its stream
+    named, or the `num_turns` of its final result) and `tokens` the input and
     output tokens of Codex's completed turns, each None when the CLI did not
     report it. Neither is read from what the agent wrote.
     """
@@ -496,7 +511,8 @@ class OfficialCLI:
             # A resumed session is named by its mask: the Logs tab shows this file, and a detailed bundle may carry it.
             shown = argv if resume is None else [sessions.MASK if arg == resume.session_id else arg for arg in argv]
             atomic_text(run_dir / f"{role}.command.txt", agents.preview(shown)["line"] + "\n")
-        stream = streams.open_stream(provider, role, workspace, emit) if live else None
+        stream = streams.open_stream(provider, role, workspace, emit, agents.granted_tools(provider, role, settings)) \
+            if live else None
         try:
             result = execute(argv, workspace, stdin=prompt, timeout=timeout,
                              pid_file=run_dir / f"{role}.active-process.json",
@@ -513,12 +529,16 @@ class OfficialCLI:
         if stream is not None and stream.capability_violation.is_set():
             termination = ("Process-tree termination was confirmed." if result.tree_ended is True
                            else "Process-tree termination is unconfirmed.")
-            raise AgentFailure("An unauthorized external tool invocation was observed. Its effects are unknown. "
-                               f"The answer was rejected. {termination}", "unauthorized_capability", provider=provider)
+            observed = "An unauthorized external tool invocation was observed. Its effects are unknown." \
+                if stream.violation == "invoked" else \
+                f"The {provider} CLI did not start with only the tools of the {role}, so it was stopped."
+            raise AgentFailure(f"{observed} The answer was rejected. {termination}", "unauthorized_capability",
+                               provider=provider)
         if observation is not None:
             # Usage as the CLI reported it in its own final result or completed turns; unknown otherwise, never 0.
             if provider == "claude":
-                observation.turns = _claude_turns(stream.result if stream is not None else result.stdout)
+                observation.turns = _claude_turns(stream.result, stream.turns, turns) if stream is not None \
+                    else _claude_turns(result.stdout)
             elif stream is not None:
                 observation.tokens = stream.tokens
             if observation.capture:

@@ -73,6 +73,89 @@ class IsolationTests(unittest.TestCase):
             self.assertEqual(record["error_kind"], providers.ISOLATION_KIND)
             self.assertEqual(record["status"], "blocked")
 
+    def init(self, **changes):
+        line = {"type": "system", "subtype": "init", "tools": ["Glob", "Grep", "Read", "StructuredOutput"], "mcp_servers": [],
+                "plugins": [{"name": "cc-plugin-agents-md", "path": "builtin", "source": "cc-plugin-agents-md@builtin"}]}
+        return {key: value for key, value in {**line, **changes}.items() if value is not ...}
+
+    def announced(self, role="reviewer", values=None, **changes):
+        events = []
+        stream = streams.open_stream("claude", role, Path.cwd(), lambda kind, **fields: events.append((kind, fields)),
+                                     agents.granted_tools("claude", role, values or {}))
+        stream.feed((json.dumps(self.init(**changes)) + "\n").encode())
+        stream.close()
+        return stream, events
+
+    def test_claude_starts_only_with_the_tools_of_its_role(self):
+        developer = ["Edit", "Glob", "Grep", "Read", "Write"]
+        for role, values, changes in (("reviewer", {}, {}), ("reviewer", {}, {"tools": ["Read"], "plugins": ...}),
+                                      ("developer", {}, {"tools": developer}),
+                                      ("developer", {"tools": ["Read", "Bash"]}, {"tools": ["Bash", "Read"]})):
+            with self.subTest(role=role, **changes):
+                stream, events = self.announced(role, values, **changes)
+                self.assertFalse(stream.capability_violation.is_set())
+                self.assertEqual([fields["status"] for _, fields in events], ["session"])
+        refused = [("reviewer", {"tools": developer}), ("developer", {"tools": [*developer, "Bash"]}),
+                   ("developer", {"tools": [*developer, "StructuredOutput"]}), ("reviewer", {"tools": ["Read", "mcp__planted__tool"]}),
+                   ("reviewer", {"mcp_servers": [{"name": "planted-server", "status": "failed"}]}),
+                   ("reviewer", {"plugins": [{"name": "planted-plugin", "source": "planted-plugin@market"}]}),
+                   ("reviewer", {"plugins": [{"name": "planted-plugin"}]}),
+                   # What cannot be read is not what was given.
+                   ("reviewer", {"tools": ...}), ("reviewer", {"mcp_servers": ...}), ("reviewer", {"tools": "Read"}),
+                   ("reviewer", {"tools": ["Read", 7]}), ("reviewer", {"mcp_servers": None}), ("reviewer", {"plugins": "none"})]
+        for role, changes in refused:
+            with self.subTest(role=role, **changes):
+                stream, events = self.announced(role, **changes)
+                self.assertTrue(stream.capability_violation.is_set())
+                self.assertEqual((stream.violation, [fields["code"] for _, fields in events]), ("offered", ["unauthorized_capability"]))
+                self.assertNotIn("planted", json.dumps(events) + stream.transcript.text())
+
+    def test_a_tool_the_role_was_not_given_is_refused_when_it_is_used(self):
+        for role, name, refused in (("reviewer", "Write", True), ("reviewer", "Read", False), ("developer", "Bash", True),
+                                    ("developer", "Edit", False), ("reviewer", "StructuredOutput", False)):
+            with self.subTest(role=role, tool=name):
+                stream = streams.open_stream("claude", role, Path.cwd(), lambda *_args, **_fields: None,
+                                             agents.granted_tools("claude", role, {}))
+                stream.feed((json.dumps({"type": "assistant", "message": {"id": "m", "content": [
+                    {"type": "tool_use", "id": "t", "name": name, "input": {}}]}}) + "\n").encode())
+                stream.close()
+                self.assertEqual((stream.capability_violation.is_set(), stream.violation), (refused, "invoked" if refused else None))
+
+    def test_a_step_that_starts_with_more_is_stopped_and_its_answer_is_not_used(self):
+        answer = {"type": "result", "subtype": "success", "is_error": False, "result": "Done."}
+        output = "".join(json.dumps(line) + "\n" for line in (self.init(tools=["Read", "Edit", "WebFetch"]), answer)).encode()
+
+        def scripted(argv, cwd, *, on_stdout, cancel, **_options):
+            on_stdout(output)
+            self.assertTrue(cancel.is_set())
+            return process.Result(0, "", "", tree_ended=True)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(providers, "execute", scripted):
+            with self.assertRaises(providers.AgentFailure) as caught:
+                providers.OfficialCLI().invoke("claude", "developer", "", Path(tmp), Path(tmp) / "run")
+            self.assertEqual(caught.exception.kind, "unauthorized_capability")
+            self.assertIn("did not start with only the tools of the developer", str(caught.exception))
+            self.assertFalse((Path(tmp) / "run" / "developer.reply.md").exists())
+
+    def test_every_codex_command_switches_off_what_reaches_past_the_task(self):
+        off = [f"features.{name}=false" for name in agents.EXTERNAL_FEATURES]
+        commands = [agents.command("codex", role, values, workspace=Path.cwd(), live=live) for live in (False, True)
+                    for role in ("developer", "reviewer") for values in ({}, {"model": "m", "effort": "high"})]
+        commands.append(agents.verification("codex", "m", None, folder=Path.cwd(), last_message=Path("out.txt")))
+        for argv in commands:
+            overrides = [argv[index + 1] for index, arg in enumerate(argv) if arg == "-c"]
+            self.assertEqual([item for item in overrides if item.startswith("features.")], off)
+            self.assertEqual([item for item in overrides if item.startswith(("web_search", "agents."))],
+                             ["agents.enabled=false", 'web_search="disabled"'])
+        # A saved override cannot put one back: the key is refused where it is saved and again where the command is built.
+        for key in ("features.plugins", "features", "mcp_servers.x.command"):
+            with self.subTest(key=key):
+                pair = {"config_overrides": [{"key": key, "value": True}], agents.ACK: True}
+                with self.assertRaises(ValueError):
+                    agents.clean_block("codex", "developer", pair)
+                with self.assertRaises(agents.CapabilityRefused):
+                    agents.command("codex", "developer", pair, workspace=Path.cwd(), live=True)
+
     def test_commands_include_minimum_restrictions_with_default_and_frozen_settings(self):
         for role in ("developer", "reviewer"):
             for live in (False, True):

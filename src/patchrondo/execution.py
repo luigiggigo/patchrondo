@@ -233,6 +233,9 @@ OUTCOME_OF_KIND = {
     "authentication": AttemptOutcome.ENVIRONMENT_BLOCKED,
     "configuration": AttemptOutcome.ENVIRONMENT_BLOCKED,
     "unsupported_option": AttemptOutcome.ENVIRONMENT_BLOCKED,
+    "capability_isolation_unverified": AttemptOutcome.ENVIRONMENT_BLOCKED,  # refused before the CLI was started
+    # An external tool was seen in the stream and the call was stopped: what that tool did is not known.
+    "unauthorized_capability": AttemptOutcome.UNKNOWN,
     # Kinds of the environment check (`repair.PROBLEMS`), raised before a call as `EnvironmentBlocked`.
     "cli_missing": AttemptOutcome.ENVIRONMENT_BLOCKED,
     "git_dubious_ownership": AttemptOutcome.ENVIRONMENT_BLOCKED,
@@ -242,6 +245,9 @@ OUTCOME_OF_KIND = {
     "sandbox_unverified": AttemptOutcome.ENVIRONMENT_BLOCKED,
     "sandbox_unavailable": AttemptOutcome.ENVIRONMENT_BLOCKED,
     "sandbox_git_failed": AttemptOutcome.ENVIRONMENT_BLOCKED,
+    "sandbox_write_denied": AttemptOutcome.PERMISSION_DENIED,
+    "developer_sandbox_unavailable": AttemptOutcome.ENVIRONMENT_BLOCKED,
+    "developer_sandbox_not_confined": AttemptOutcome.ENVIRONMENT_BLOCKED,
     "model_unavailable": AttemptOutcome.PROVIDER_ERROR,
     "agent_error": AttemptOutcome.PROVIDER_ERROR,
     "system_error": AttemptOutcome.UNKNOWN,  # an OSError or RuntimeError: what the call did is not known

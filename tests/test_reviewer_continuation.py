@@ -69,7 +69,7 @@ class ReviewCLI(FakeCLI):
         if not reviewer or "reply" not in plan:
             return super().claude(argv, cwd, stdin, reviewer, plan)
         self._edit(cwd, plan)
-        lines = [{"type": "system", "subtype": "init", "model": "fake", "tools": ["Read"]},
+        lines = [{"type": "system", "subtype": "init", "model": "fake", "tools": ["Read"], "mcp_servers": []},
                  {"type": "assistant", "message": {"content": [{"type": "text", "text": "Reviewing"}]}}]
         final = {"type": "result", "subtype": "success", "is_error": False, "num_turns": plan.get("turns", 3),
                  "result": self._text(plan, stdin) or ""}

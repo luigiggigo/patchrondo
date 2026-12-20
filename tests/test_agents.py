@@ -37,6 +37,14 @@ CATALOG = {"models": [
     {"slug": "--not a model", "visibility": "list"}]}
 
 
+# What every Codex command switches off, written out: a name dropped from the table must be noticed here.
+OFF = [arg for name in ("apps", "plugins", "remote_plugin", "plugin_sharing", "hooks", "multi_agent", "multi_agent_v2", "browser_use",
+                        "browser_use_external", "browser_use_full_cdp_access", "computer_use", "in_app_browser", "image_generation",
+                        "tool_suggest", "skill_mcp_dependency_install", "tool_call_mcp_elicitation", "auth_elicitation", "memories",
+                        "goals", "daemon_auto_start") for arg in ("-c", f"features.{name}=false")] + ["-c", "agents.enabled=false"]
+NO_SEARCH = ["-c", 'web_search="disabled"']
+
+
 def legacy(provider, role, live, workspace=W, out="o.txt", schema="S", turns=12):
     """Default arguments, including mandatory isolation flags for older tasks."""
     if provider == "claude":
@@ -49,7 +57,7 @@ def legacy(provider, role, live, workspace=W, out="o.txt", schema="S", turns=12)
     argv = ["codex", "--ask-for-approval", "never", "exec", *(("--json",) if live else ()), "--sandbox",
             "workspace-write" if role == "developer" else "read-only", "--cd", str(workspace), "--ephemeral",
             "--output-last-message", out]
-    return argv + (["--output-schema", schema] if role == "reviewer" else []) + ["--ignore-user-config", "-"]
+    return argv + (["--output-schema", schema] if role == "reviewer" else []) + ["--ignore-user-config", *OFF, *NO_SEARCH, "-"]
 
 
 def build(provider, role, values=None, live=True, **options):
@@ -74,7 +82,7 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(argv[-4:], ["--model", "opus", "--effort", "high"])
             self.assertEqual(argv[:len(legacy("claude", role, True))], legacy("claude", role, True))
             argv = build("codex", role, agents.clean_block("codex", role, {"model": "gpt-test-large", "effort": "xhigh"}))
-            self.assertEqual(argv[-5:], ["--model", "gpt-test-large", "-c", 'model_reasoning_effort="xhigh"', "-"])
+            self.assertEqual(argv[-7:], ["--model", "gpt-test-large", "-c", 'model_reasoning_effort="xhigh"', *NO_SEARCH, "-"])
 
     def test_one_provider_runs_both_roles_with_two_models(self):
         layer = agents.clean_layer({"developer": {"claude": {"model": "opus", "effort": "max"}},
@@ -110,7 +118,7 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("--profile", argv)
         self.assertIn("--ignore-user-config", argv)
         self.assertEqual([argv[index + 1] for index, arg in enumerate(argv) if arg == "-c"],
-                         ['web_search="cached"', 'model_verbosity="low"', "hide_agent_reasoning=true", "tool_output_token_limit=9000"])
+                         [*OFF[1::2], 'web_search="cached"', 'model_verbosity="low"', "hide_agent_reasoning=true", "tool_output_token_limit=9000"])
         self.assertEqual(argv[-1], "-")
 
     def test_paths_with_spaces_stay_one_argument_on_every_platform(self):
@@ -666,7 +674,7 @@ class EngineTests(EngineCase):
 
     def test_a_run_starts_each_role_with_its_own_model_and_effort(self):
         self.set_global(developer={"claude": {"model": "opus", "effort": "high"}},
-                        reviewer={"codex": {"model": "gpt-test-large", "effort": "low", "web_search": "disabled"}})
+                        reviewer={"codex": {"model": "gpt-test-large", "effort": "low", "web_search": "cached"}})
         task_id, path = self.task()
         state = run_task(self.home, task_id)
         self.assertEqual(state["status"], "done", state.get("last_error"))
@@ -678,7 +686,8 @@ class EngineTests(EngineCase):
         # What was used is saved with the task, shown in its history and at the start of each attempt.
         self.assertEqual({key: record["values"] for key, record in state["agent_runs"].items()},
                          {"001:developer": {"model": "opus", "effort": "high"},
-                          "001:reviewer": {"model": "gpt-test-large", "effort": "low", "web_search": "disabled"}})
+                          "001:reviewer": {"model": "gpt-test-large", "effort": "low", "web_search": "cached"}})
+        self.assertIn('web_search="cached"', reviewer)  # chosen by the user; nothing else turns it on
         self.assertEqual(state["agent_runs"]["001:developer"]["sources"], {"model": "global", "effort": "global"})
         started = {event["event"]: event for event in state["history"] if event["event"].endswith("_started")}
         self.assertEqual((started["development_started"]["model"], started["review_started"]["effort"]), ("opus", "low"))
@@ -706,7 +715,9 @@ class EngineTests(EngineCase):
         self.assertEqual((self.after(developer, "--model"), self.after(developer, "--effort"), self.after(developer, "--max-turns")),
                          ("opus", "high", "9"))
         self.assertEqual(state["agent_runs"]["001:developer"]["sources"], {"model": "task", "effort": "project", "max_turns": "global"})
-        self.assertEqual(self.calls("reviewer")[0], [arg for arg in self.calls("reviewer")[0] if arg not in ("--model", "-c")])
+        reviewer = self.calls("reviewer")[0]  # nothing was set for it: only what every Codex command switches off
+        self.assertNotIn("--model", reviewer)
+        self.assertEqual([reviewer[index + 1] for index, arg in enumerate(reviewer) if arg == "-c"], [*OFF[1::2], NO_SEARCH[1]])
 
     def test_without_settings_a_run_starts_the_clis_as_before_and_records_that(self):
         task_id, path = self.task()

@@ -375,7 +375,7 @@ class ProjectTests(ServerCase):
                 response, data = self.delete(f"/api/projects/{project['id']}")
                 self.assertEqual((response.status, data["code"]), (409, "conflict"), data)
                 self.assertIn(task_id, data["error"])
-                self.assertNotIn(str(os.getpid()), data["error"])  # no process number in a dashboard answer (Step 15B.3)
+                self.assertNotRegex(data["error"], rf"\b{os.getpid()}\b")  # no process number in a dashboard answer (Step 15B.3)
                 self.assertIn(str(marker.parent), data["error"])  # how to settle it is said, not guessed
                 self.assertEqual(len(self.get("/api/snapshot")[1]["projects"]), 1)
         self.assertTrue(marker.exists())  # the interface never removes a marker it cannot verify
@@ -797,7 +797,7 @@ class RunTests(ServerCase):
                 response, data = self.post(self.run_url, body)
                 self.assertEqual(response.status, 409, data)
                 self.assertIn("cannot verify", data["error"])
-                self.assertNotIn(str(os.getpid()), data["error"])
+                self.assertNotRegex(data["error"], rf"\b{os.getpid()}\b")
                 self.assertIn(str(marker.parent), data["error"])
             popen.assert_not_called()
             self.assertTrue(marker.exists())
@@ -1324,7 +1324,9 @@ class LiveIdleTests(unittest.TestCase):
 class DemoTests(unittest.TestCase):
     def test_demo_creates_two_projects_with_tests_disabled_and_untrusted(self):
         from patchrondo.app import App
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        # The dashboard checks the CLIs as soon as it exists: the stand-in comes first, or the installed ones start.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
+                patch("patchrondo.app.doctor.check_all", return_value={}):
             home = load_demo().setup(Path(tmp).resolve())
             app = App(home)
             projects = app.ws.projects()
@@ -1332,8 +1334,7 @@ class DemoTests(unittest.TestCase):
             for project in projects:
                 tests = config(project.home)["tests"]
                 self.assertFalse(tests["enabled"] or tests["trust_acknowledged"])
-            with patch("patchrondo.app.doctor.check_all", return_value={}):
-                tasks = app.collect()["tasks"].values()
+            tasks = app.collect()["tasks"].values()
             self.assertEqual({task["status"] for task in tasks}, {"ready", "running", "paused", "done", "blocked"})
             # Saved states only: nothing in the demo may be presented as a live process.
             self.assertFalse(any(task["runtime"]["active"] for task in tasks))

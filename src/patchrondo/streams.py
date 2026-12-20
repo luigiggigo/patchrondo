@@ -43,6 +43,8 @@ from .sessions import SEEN_LIMIT, mask
 SWITCH = "PATCHRONDO_LIVE_ACTIVITY"
 OUTPUT_TAIL = 1500       # characters kept from the end of a command's output
 PENDING_CALLS = 200      # tool calls remembered until their result arrives
+RESPONSES_LIMIT = 10_000  # API responses of one call told apart; far above any turn limit
+RESPONSE_ID_LIMIT = 200  # characters of a response's ID
 WITHHELD = ("The reviewer wrote its answer. It counts only after PatchRondo has validated it and checked the "
             "tests: the Review tab shows the verified result.")
 _VERDICT = re.compile(r"\"verdict\"\s*:|\b(?:APPROVED|CHANGES_REQUESTED|BLOCKED)\b")
@@ -107,8 +109,10 @@ def _number(value) -> int | None:
 class Stream:
     """One CLI run: bytes in, events out. Safe to feed from a reader thread and close from another."""
 
-    def __init__(self, role: str, workspace: Path, emit):
+    def __init__(self, role: str, workspace: Path, emit, granted: frozenset[str] | None = None):
         self.role, self.emit = role, emit
+        self.granted = granted          # the tools of this step, when the caller knows them
+        self.violation: str | None = None  # why `capability_violation` is set: a tool was "offered" or "invoked"
         self.root = os.path.abspath(str(workspace))
         self.lock = threading.Lock()
         self.reader = LineReader(self._line)
@@ -117,6 +121,7 @@ class Stream:
         self.errors: list[str] = []     # what the CLI itself reported as a failure of the run
         self.result: dict | None = None  # Claude's final `result` object
         self.recognized = 0             # lines of a known type
+        self.unreadable = 0             # lines that start like an object and are not one
         # Step 10: every session value the CLI's own typed lines reported, in order (`sessions.captured` judges them).
         # Never shown, never journaled; the transcript masks them.
         self.sessions: list = []
@@ -150,14 +155,16 @@ class Stream:
             try:
                 obj = json.loads(text)
             except ValueError:
-                pass
+                self.unreadable += 1
         if not isinstance(obj, dict):
             self.transcript.add(redact(mask(text)))  # plain output of the CLI: kept for the log, never an event
             return
         if self.external_call(obj):
+            self.violation = self.violation or "invoked"
             self.capability_violation.set()
             self.emit("status", status="error", code="unauthorized_capability",
-                      text="An external tool invocation was observed. The answer is rejected.")
+                      text="An external tool invocation was observed. The answer is rejected." if self.violation == "invoked"
+                      else "The CLI did not start with only the tools of this role. It is stopped and its answer is rejected.")
             return
         try:
             keep = self.handle(obj)
@@ -213,23 +220,78 @@ class Stream:
 
 
 class ClaudeStream(Stream):
+    def _contained(self, obj: dict) -> bool:
+        """Whether the `init` line announces only what the step was given. Missing or unreadable lists are not.
+
+        The CLI prints it before its first request to the model, so a step
+        that starts with more is stopped before the model can use it. Seen
+        with 2.1.295 and 2.1.302, logged out, on December 20, 2026: `tools`
+        are the offered names, `mcp_servers` the configured servers, and the
+        plugins left by `--safe-mode` have a source ending in `@builtin`.
+        """
+        tools, plugins = obj.get("tools"), obj.get("plugins", [])
+        if obj.get("mcp_servers") != [] or not isinstance(tools, list) or not all(isinstance(tool, str) for tool in tools):
+            return False
+        if not isinstance(plugins, list) or not all(isinstance(plugin, dict) and str(plugin.get("source")).endswith("@builtin")
+                                                    for plugin in plugins):
+            return False
+        return not any(self._foreign(tool) for tool in tools)
+
+    def _foreign(self, name: str) -> bool:
+        return name.startswith("mcp__") or name in {"Task", "Agent"} or (self.granted is not None and name not in self.granted)
+
     def external_call(self, obj: dict) -> bool:
+        if obj.get("type") == "system" and obj.get("subtype") == "init" and not self._contained(obj):
+            self.violation = "offered"
+            return True
         message = obj.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         return obj.get("type") == "assistant" and isinstance(content, list) and any(
             isinstance(block, dict) and block.get("type") == "tool_use"
-            and isinstance(name := block.get("name"), str)
-            and (name.startswith("mcp__") or name in {"Task", "Agent"})
+            and isinstance(name := block.get("name"), str) and self._foreign(name)
             for block in content)
 
-    def __init__(self, role: str, workspace: Path, emit):
-        super().__init__(role, workspace, emit)
+    def __init__(self, role: str, workspace: Path, emit, granted: frozenset[str] | None = None):
+        super().__init__(role, workspace, emit, granted)
         self.calls: OrderedDict[str, tuple[str, str, str]] = OrderedDict()  # call id -> name, summary, file
+        self.responses: set[str] = set()  # `message.id` of every API response of the main conversation
+        self.unnamed = False              # an assistant line without one: the responses cannot be counted
+
+    @property
+    def turns(self) -> int | None:
+        """The turns the call used, as `--max-turns` counts them: one per API response. None when not certain.
+
+        One response can be printed as several `assistant` lines (text, then
+        each of its parallel tools); they share its `message.id`, and the
+        documentation asks to count by that ID
+        (https://code.claude.com/docs/en/agent-sdk/cost-tracking and
+        agent-loop, read December 20, 2026). `num_turns` of the result is not
+        that number: with Claude Code 2.1.295 and 2.1.302 it counted the
+        entries of the transcript, tool results included (2 responses were
+        reported as 8 turns, November 26, 2026).
+
+        Nothing is guessed: without the final result, or with any line that
+        could not be read or an assistant line without an ID, there is no count.
+        """
+        if self.result is None or self.unnamed or self.unreadable or self.reader.oversized or not self.responses:
+            return None
+        return len(self.responses)
+
+    def _response(self, obj: dict) -> None:
+        if obj.get("parent_tool_use_id") is not None:
+            return  # a delegated run has turns of its own; delegation is refused anyway (`external_call`)
+        message = obj.get("message")
+        name = message.get("id") if isinstance(message, dict) else None
+        if isinstance(name, str) and 0 < len(name) <= RESPONSE_ID_LIMIT and len(self.responses) < RESPONSES_LIMIT:
+            self.responses.add(name)
+        else:
+            self.unnamed = True
 
     def handle(self, obj: dict):
         kind = obj.get("type")
         if kind == "assistant":
             self.recognized += 1
+            self._response(obj)
             return self._assistant(obj)
         if kind == "user":
             self.recognized += 1
@@ -240,7 +302,8 @@ class ClaudeStream(Stream):
             self._session(obj, "session_id")  # the result line of the Claude Code headless documentation
             if obj.get("is_error"):
                 self._error(str(obj.get("result") or obj.get("subtype") or "Claude reported an error"))
-            self.emit("status", status="result", turns=_number(obj.get("num_turns")),
+            turns = self.turns
+            self.emit("status", status="result", turns=_number(obj.get("num_turns")) if turns is None else turns,
                       duration_ms=_number(obj.get("duration_ms")),
                       outcome=obj.get("subtype") if isinstance(obj.get("subtype"), str) else None)
             return True
@@ -339,8 +402,8 @@ class CodexStream(Stream):
         return (obj.get("type") in {"item.started", "item.updated", "item.completed"}
                 and isinstance(item, dict) and item.get("type") in ("mcp_tool_call", "collab_tool_call"))
 
-    def __init__(self, role: str, workspace: Path, emit):
-        super().__init__(role, workspace, emit)
+    def __init__(self, role: str, workspace: Path, emit, granted: frozenset[str] | None = None):
+        super().__init__(role, workspace, emit, granted)
         self.token_turns = 0          # `turn.completed` lines seen
         self.token_total = 0          # their input and output tokens
         self.token_unreadable = False  # one of them did not report both as whole numbers
@@ -434,5 +497,5 @@ class CodexStream(Stream):
         return {"type": obj["type"], "item": {"id": call, "type": str(kind)[:60]}, "note": "not shown: unknown item type"}
 
 
-def open_stream(provider: str, role: str, workspace: Path, emit) -> Stream:
-    return (ClaudeStream if provider == "claude" else CodexStream)(role, workspace, emit)
+def open_stream(provider: str, role: str, workspace: Path, emit, granted: frozenset[str] | None = None) -> Stream:
+    return (ClaudeStream if provider == "claude" else CodexStream)(role, workspace, emit, granted)

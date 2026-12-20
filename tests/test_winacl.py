@@ -225,9 +225,45 @@ class PolicyTests(unittest.TestCase):
         result = winacl.repair(self.home, self.worktree)
         self.assertEqual((result["status"], result["changed"], self.lists.writes), ("denied", [], []))
 
-    def test_only_the_two_rights_of_the_policy_can_be_granted(self):
+    def test_changing_files_is_granted_on_the_worktree_alone(self):
+        winacl.repair(self.home, self.worktree)  # reading, as the unattended repair leaves it
+        self.assertEqual(winacl.inspect(self.home, self.worktree)["status"], "granted")
+        before = winacl.inspect(self.home, self.worktree, write=True)
+        self.assertEqual((before["status"], [folder["role"] for folder in before["folders"]]), ("missing", ["worktree"]))
+        others = {name: self.lists.lists[Lists.key(self.home / name)] for name in (".", "tasks", "worktrees")}
+        self.lists.writes.clear()
+        result = winacl.repair(self.home, self.worktree, write=True)
+        self.assertEqual((result["status"], result["error"], [change["role"] for change in result["changed"]]),
+                         ("granted", None, ["worktree"]))
+        self.assertIn("read, write and delete", result["changed"][0]["added"])
+        self.assertEqual(self.lists.writes, [Lists.key(self.worktree)])
+        self.assertEqual([(entry.mask, entry.flags) for entry in self.own(self.worktree)], [(winacl.MODIFY, BOTH)])
+        self.assertEqual({name: self.lists.lists[Lists.key(self.home / name)] for name in others}, others)
+        # Asked again, nothing is written; put back, the worktree has the list it had.
+        self.assertEqual(winacl.repair(self.home, self.worktree, write=True)["changed"], [])
+        self.assertTrue(winacl.rollback(result["changed"]))
+        self.assertEqual(winacl.inspect(self.home, self.worktree, write=True)["status"], "missing")
+
+    def test_reading_never_grants_changing_files(self):
+        winacl.repair(self.home, self.worktree)
+        winacl.prepare(self.home)
+        self.assertEqual({entry.mask for listed in self.lists.lists.values() for entry in listed.entries if entry.sid == USER}
+                         - {FULL}, {winacl.READ_EXECUTE})  # FULL: the user's own folder above the home
+        self.assertEqual(winacl.inspect(self.home, self.worktree, write=True)["status"], "missing")
+
+    def test_a_deny_or_a_failure_leaves_the_worktree_as_it_was(self):
+        self.lists.put(self.worktree, acl(Entry(USER, False, 0x2, BOTH), *owner_only().entries))  # writing is denied
+        result = winacl.repair(self.home, self.worktree, write=True)
+        self.assertEqual((result["status"], result["changed"], self.lists.writes), ("denied", [], []))
+        self.lists.put(self.worktree, owner_only(protected=False))
+        self.lists.fail_on.add(Lists.key(self.worktree))
+        result = winacl.repair(self.home, self.worktree, write=True)
+        self.assertEqual((result["status"], bool(result["error"])), ("missing", True))
+        self.assertEqual(self.own(self.worktree), [])
+
+    def test_only_the_rights_of_the_policy_can_be_granted(self):
         # The real function refuses before any system call, on every system.
-        for rights in (FULL, 0x2, 0x10000, winacl.READ_EXECUTE | 0x2, 0):
+        for rights in (FULL, 0x2, 0x10000, winacl.READ_EXECUTE | 0x2, winacl.MODIFY | 0x40000, 0):
             with self.subTest(rights=rights), self.assertRaises(ValueError):
                 GRANT(self.home, USER, rights=rights, inheritable=False)
         for name in ("Everyone", "*", "S-1-1-0; S-1-5-11", ""):
@@ -247,7 +283,7 @@ class PolicyTests(unittest.TestCase):
     def test_a_repair_that_does_not_verify_is_undone(self):
         real = winacl.inspect
         answers = iter(["missing", "missing", "missing"])
-        with patch.object(winacl, "inspect", side_effect=lambda *args: {**real(*args), "status": next(answers)}):
+        with patch.object(winacl, "inspect", side_effect=lambda *args, **options: {**real(*args, **options), "status": next(answers)}):
             result = winacl.repair(self.home, self.worktree)
         self.assertEqual((result["restored"], bool(result["error"])), (True, True))
         self.assertEqual(self.own(self.home / "worktrees"), [])

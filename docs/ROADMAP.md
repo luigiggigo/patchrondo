@@ -93,7 +93,30 @@ number. See
 
 ### Provider isolation and remaining work
 
-The November 26 Step 15C.1 campaign uncovered a capability issue. Step 15C.2A blocks real inference and configuration calls pending effective isolation. See the [provider assessment](validation/provider-validation.md) for the evidence and criteria for revalidation. Further validation and a release decision remain open.
+The November 26 Step 15C.1 campaign uncovered a capability issue. Step 15C.2A blocks real inference and configuration calls pending effective isolation. See the [provider assessment](validation/provider-validation.md) for the evidence and criteria for revalidation.
+
+Implemented on December 20, 2026:
+
+- Step 15C.2B: the environment check probes a Codex developer's sandbox on native Windows and offers one confirmed change of the task's access list.
+- Step 15C.2C: Claude turns are counted from the responses of the API.
+- The inventory 15C.2A asked for, without a model: Codex commands switch off plugins, connectors, delegation and web search, Claude must start with the tools of its role, and `tools/provider_inventory.py` measures both.
+
+Open before Step 15D can close: authorized calls on Windows and WSL2 for developer, reviewer, test drafting and continuation; the rule that admits a CLI version from their result; the release decision.
+
+## Proposal — Phase 3: measured autonomy, verified memory, Strategy Recovery
+
+Steps 01 and 02 were completed on December 20, 2026: an audit of the source,
+a gap matrix and a storage decision, in the [Phase 3 audit](phase3/audit.md).
+They change no behavior. The remaining steps are not implemented. Strategy
+Recovery, project memory and an evaluation runner do not exist in the source.
+
+| Increment | Scope | Needs a real provider |
+|---|---|---|
+| 1 — Run ledger | Provider, effective model, CLI version, run identity and retrieval references in the existing events | No |
+| 2 — Diagnosis | One mapping from the existing failure vocabularies to blocker classes; a stagnation ruling recorded without acting for tasks that did not opt in | No |
+| 3 — Strategy Recovery | Catalog, signature, selection and limit, off by default | To measure its value |
+| 4 — Project memory | Typed memories with provenance and a write gate, off by default | To measure its value |
+| 5 — Evaluation and views | Repeatable comparison of a baseline and a candidate | For agentic cases |
 
 ## Separate proposal — 0.35 Evidence Engine
 

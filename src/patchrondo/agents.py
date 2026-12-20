@@ -71,6 +71,18 @@ PRESET_ID = re.compile(r"U-[a-f0-9]{8}")
 MAX_ITEMS = 40
 
 DEFAULT_TOOLS = {"developer": ("Read", "Glob", "Grep", "Edit", "Write"), "reviewer": ("Read", "Glob", "Grep")}
+# Codex features that reach past the task's folder: connectors, plugins (their MCP servers load even with
+# `--ignore-user-config`), hooks, delegation, browsers and other programs, images, and what goes on by itself after the
+# step. Names from `codex features list` of 0.161.0 (native Windows) and 0.160.1 (WSL2), December 20, 2026. Passed as
+# `-c features.<name>=false`, which `codex --help` calls equivalent to `--disable`, because `--disable` stops a CLI that
+# does not know one of the names. `agents.enabled` is a key of its own: the newer models of the catalog of 0.161.0 bring
+# their delegation tools with both `multi_agent` features off, and lose them with it (configuration reference, read that
+# day, and measured). `tools/provider_inventory.py` shows what is left without asking a model.
+EXTERNAL_FEATURES = ("apps", "plugins", "remote_plugin", "plugin_sharing", "hooks", "multi_agent", "multi_agent_v2",
+                     "browser_use", "browser_use_external", "browser_use_full_cdp_access", "computer_use", "in_app_browser",
+                     "image_generation", "tool_suggest", "skill_mcp_dependency_install", "tool_call_mcp_elicitation",
+                     "auth_elicitation", "memories", "goals", "daemon_auto_start")
+NO_WEB_SEARCH = "disabled"
 # Tools that only read or edit files inside the working directories. Any other tool (Bash, PowerShell,
 # WebFetch, …) runs commands or reaches the network and is saved only with the acknowledgement.
 FILE_TOOLS = frozenset({"Read", "Glob", "Grep", "Edit", "Write", "MultiEdit", "NotebookEdit", "TodoWrite"})
@@ -220,8 +232,8 @@ OPTIONS = {
         _o("ignore_user_config", "bool", "Ignore the user configuration", "All commands now skip the Codex home "
            "config.toml regardless of this saved setting.", "permissions", flag="--ignore-user-config", default=False),
         _o("web_search", "choice", "Web search", "disabled: none. cached: an index kept by OpenAI, no external access. "
-           "indexed, live: the model may read the web, which can carry instructions written by others.", "access",
-           flag="--config", choices=("disabled", "cached", "indexed", "live"), preset=True),
+           "indexed, live: the model may read the web, which can carry instructions written by others. Unset: disabled.",
+           "access", flag="--config", default=NO_WEB_SEARCH, choices=("disabled", "cached", "indexed", "live"), preset=True),
         _o("add_dirs", "paths", "Additional folders", "Folders the developer may write beside the task's copy of the "
            "project.", "access", flag="--add-dir", roles=("developer",), locked=READ_ONLY,
            risk="The developer can change files in these folders, outside the task's own copy"),
@@ -541,6 +553,26 @@ class CapabilityRefused(ValueError):
     """A saved option may supply capabilities outside PatchRondo's role."""
 
 
+def claude_tools(role: str, values: dict) -> list[str]:
+    """The built-in tools a role is started with: the reviewer's are fixed."""
+    return list(DEFAULT_TOOLS[role] if role == "reviewer" or not values.get("tools") else values["tools"])
+
+
+def granted_tools(provider: str, role: str, values: dict) -> frozenset[str] | None:
+    """The tools Claude Code may announce and use in a step of this role; None for Codex, whose stream names none.
+
+    With `--json-schema` the CLI adds `StructuredOutput`, through which the
+    reviewer's answer is given (init line of 2.1.295 and 2.1.302).
+    """
+    if provider != "claude":
+        return None
+    return frozenset(claude_tools(role, values)) | ({"StructuredOutput"} if role == "reviewer" else frozenset())
+
+
+def _codex_contained() -> list[str]:
+    return [arg for key in (*(f"features.{name}" for name in EXTERNAL_FEATURES), "agents.enabled") for arg in ("-c", f"{key}=false")]
+
+
 def command(provider: str, role: str, values: dict, *, workspace: Path, live: bool, turns: int = 12, schema: str = "",
             last_message: Path | str = "") -> list[str]:
     """The argument array of one step. With no settings it is the command PatchRondo always ran.
@@ -561,7 +593,7 @@ def command(provider: str, role: str, values: dict, *, workspace: Path, live: bo
                                                      for pair in get("config_overrides") or [])):
         raise CapabilityRefused("Codex profiles and unreviewed overrides cannot be verified for external capability isolation")
     if provider == "claude":
-        tools = list(DEFAULT_TOOLS[role] if reviewer or not get("tools") else get("tools"))
+        tools = claude_tools(role, values)
         if not reviewer and (get("mcp_config") or get("mcp_tools")):
             raise CapabilityRefused("External MCP tools are disabled for PatchRondo agents")
         if any(tool.startswith("mcp__") or tool in {"Agent", "Task"} for tool in tools):
@@ -595,10 +627,11 @@ def command(provider: str, role: str, values: dict, *, workspace: Path, live: bo
             *(() if get("ephemeral") is False else ("--ephemeral",)), "--output-last-message", str(last_message)]
     if reviewer:
         argv += ["--output-schema", schema]
-    argv.append("--ignore-user-config")
+    argv += ["--ignore-user-config", *_codex_contained()]
     if get("model"):
         argv += ["--model", get("model")]
-    overrides = [(name, get(key)) for name, key in (("model_reasoning_effort", "effort"), ("web_search", "web_search")) if get(key)]
+    overrides = [("model_reasoning_effort", get("effort"))] if get("effort") else []
+    overrides.append(("web_search", get("web_search") or NO_WEB_SEARCH))
     overrides += [(pair["key"], pair["value"]) for pair in get("config_overrides") or []]
     for key, value in overrides:
         argv += ["-c", f"{key}={toml(value)}"]
@@ -694,7 +727,8 @@ def verification(provider: str, model: str, effort: str | None, *, folder: Path,
                 "--allowedTools", "Read", "--disallowedTools", "mcp__*", "--max-turns", "1", "--no-session-persistence",
                 "--model", model,
                 *(["--effort", effort] if effort else [])]
-    return ["codex", "--ask-for-approval", "never", "exec", "--ignore-user-config", "--sandbox", "read-only", "--skip-git-repo-check", "--cd", str(folder),
+    return ["codex", "--ask-for-approval", "never", "exec", "--ignore-user-config", *_codex_contained(),
+            "-c", f"web_search={toml(NO_WEB_SEARCH)}", "--sandbox", "read-only", "--skip-git-repo-check", "--cd", str(folder),
             "--ephemeral", "--output-last-message", str(last_message), "--model", model,
             *(["-c", f"model_reasoning_effort={toml(effort)}"] if effort else []), "-"]
 

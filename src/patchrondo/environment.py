@@ -4,7 +4,8 @@ One check goes through three stages and stops at the first problem:
 
     agents    the CLIs of the task's developer and reviewer are installed and logged in
     project   the task worktree is there and Git accepts it
-    sandbox   the reviewer can read the worktree and cannot write it (`preflight`)
+    sandbox   the reviewer can read the worktree and cannot write it, and a Codex
+              developer can write it and nothing beside it (`preflight`)
 
 A problem that `repair` may fix by itself is fixed and the stage is checked
 again, at most `repair.MAX_REPAIRS` times; a repair that needs the user's
@@ -47,6 +48,7 @@ STAGE_LABELS = {"agents": "Checking the agents", "project": "Preparing the proje
 KEPT_REPAIRS = 20
 # The reviewer of a provider listed here runs its commands in an operating-system sandbox.
 SANDBOXED_REVIEWERS = {"codex"}
+SANDBOXED_DEVELOPERS = {"codex"}  # likewise the developer: what it may write is the sandbox's and the lists' decision
 
 
 def enabled() -> bool:
@@ -187,6 +189,31 @@ class Manager:
             problem["repair"] = repair.PROBLEMS[kind].repair
         return checks, problem
 
+    def _development(self, home: Path, worktree: Path, live: bool) -> tuple[list[dict], dict | None]:
+        """Whether a Codex developer can change the worktree, as its own sandbox shows it.
+
+        The sandbox answers first; the access lists only say why it refused,
+        and whether the one repair a person may confirm applies.
+        """
+        reason = "Provider commands are simulated" if not live else self.sandbox.unavailable(worktree)
+        if reason:
+            return _skipped("sandbox", preflight.DEVELOP, reason), None
+        probed, kind = preflight.evaluate_write(self.sandbox.probe_write(home, worktree))
+        checks = [{**check, "stage": "sandbox"} for check in probed]
+        if kind is None:
+            return checks, None
+        failed = "; ".join(f"{check['id']}: {check['detail']}" for check in probed if check["status"] == "failed")
+        problem = {"kind": kind, "cause": kind, "provider": "codex", "message": repair.PROBLEMS[kind].message,
+                   "detail": failed[:800]}
+        if repair.PROBLEMS[kind].repair == "acl_write":
+            status = self.acl.inspect(home, worktree, write=True)["status"] if self.acl.AVAILABLE else "unavailable"
+            problem["cause"] = {"missing": "acl_missing_write", "denied": "acl_deny_entry",
+                                "granted": "sandbox_denied_despite_access_entries",
+                                "unmanaged": "worktree_not_managed"}.get(status, "acl_unavailable")
+            if status == "missing":
+                problem["repair"] = "acl_write"
+        return checks, problem
+
     # --- the check ------------------------------------------------------------------
 
     def check(self, home: Path, state: dict, *, live: bool, confirmed=(), note=None, previous: dict | None = None,
@@ -257,11 +284,11 @@ class Manager:
             return finish(problem)
 
         note("stage", stage="sandbox", text=STAGE_LABELS["sandbox"])
+        problem = None
         if not sandboxed:
             record["checks"] += _skipped("sandbox", {"sandbox.none": "The reviewer needs no sandbox check"},
                                          "This reviewer is limited by its tool list, not by an operating-system sandbox")
-            return finish(None)
-        while True:
+        while sandboxed:
             checks, problem = self._sandbox(home, worktree, head, live)
             wanted = problem.get("repair") if problem else None
             if wanted != "acl" or record["attempts"] >= repair.MAX_REPAIRS or "acl" in applied:
@@ -269,6 +296,25 @@ class Manager:
             applied.add("acl")
             note("repair", repair="acl", text="Fixing an access problem with the project")
             outcome = repair.acl(home, worktree, self.acl)
+            record["repairs"].append(outcome)
+            record["attempts"] += 1
+            record["repair_applied"] = record["repair_applied"] or outcome["outcome"] == "applied"
+        if sandboxed:
+            record["checks"] += checks
+        if problem is not None or state["developer"] not in SANDBOXED_DEVELOPERS:
+            return finish(problem)
+        if reviewer_only:
+            # The developer is not called now: what its own check found stays as it was.
+            record["checks"] += [check for check in (previous or {}).get("checks") or [] if check.get("id") in preflight.DEVELOP]
+            return finish(None)
+        while True:
+            checks, problem = self._development(home, worktree, live)
+            if problem is None or problem.get("repair") != "acl_write" or "acl_write" not in confirmed \
+                    or "acl_write" in applied:
+                break
+            applied.add("acl_write")
+            note("repair", repair="acl_write", text="Letting the developer change the task's copy of the project")
+            outcome = repair.acl(home, worktree, self.acl, write=True)
             record["repairs"].append(outcome)
             record["attempts"] += 1
             record["repair_applied"] = record["repair_applied"] or outcome["outcome"] == "applied"

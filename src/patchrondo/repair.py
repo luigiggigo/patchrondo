@@ -9,11 +9,13 @@ a category:
 - `temporary`   it passes by waiting (a usage limit); `recovery` handles it
 - `permanent`   retrying cannot change it; the task stops where it can resume
 
-Two repairs exist. `acl` runs unattended: it adds read access for the current
+Three repairs exist. `acl` runs unattended: it adds read access for the current
 user to the worktrees folder of the project, nothing else, and puts the
-previous state back if the result does not verify. `git_trust` runs only when
-the user confirmed it for that task: it records the task's own repository and
-worktree, by their exact paths, as trusted by Git for this user. Nothing here
+previous state back if the result does not verify. The other two run only when
+the user confirmed them for that task: `git_trust` records the task's own
+repository and worktree, by their exact paths, as trusted by Git for this
+user; `acl_write` lets the current user, and so the sandbox of a Codex
+developer, change files in that task's worktree (Windows only). Nothing here
 weakens a sandbox, skips an approval, elevates, or enables tests, and no
 repair is attempted more than `MAX_REPAIRS` times in one check.
 """
@@ -49,6 +51,13 @@ PROBLEMS = {
                                   "is read-only, so the review was not started."),
     "sandbox_unavailable": Problem("permanent", "Codex could not start its protected review environment on this computer."),
     "sandbox_git_failed": Problem("permanent", "Codex cannot use Git inside its protected review environment."),
+    # The development sandbox of Codex (Step 15C.2B), probed before the developer is called.
+    "sandbox_write_denied": Problem("consent", "Codex cannot change files in the copy of the project prepared for this "
+                                    "task.", "acl_write"),
+    "developer_sandbox_unavailable": Problem("permanent", "Codex could not start its protected development environment on "
+                                             "this computer."),
+    "developer_sandbox_not_confined": Problem("permanent", "The development environment of Codex could change files "
+                                              "outside the copy of the project, so development was not started."),
     "git_dubious_ownership": Problem("consent", "Git does not trust the folder of this project because it belongs to "
                                      "another user of this computer.", "git_trust"),
     "cli_missing": Problem("action", "An agent this task needs is not installed on this computer."),
@@ -64,10 +73,14 @@ def category(kind) -> str | None:
     return problem.category if problem else None
 
 
-def acl(home: Path, worktree: Path, manager=winacl) -> dict:
-    """The unattended repair: read access for the current user on the worktrees folder and the worktree."""
-    outcome = manager.repair(home, worktree)
-    record = {"repair": "acl", "at": now(), "changed": outcome["changed"], "restored": outcome["restored"],
+def acl(home: Path, worktree: Path, manager=winacl, *, write: bool = False) -> dict:
+    """The unattended repair: read access for the current user on the worktrees folder and the worktree.
+
+    With `write`, the confirmed one: the current user may change files in this
+    worktree, and only there.
+    """
+    outcome = manager.repair(home, worktree, **({"write": True} if write else {}))
+    record = {"repair": "acl_write" if write else "acl", "at": now(), "changed": outcome["changed"], "restored": outcome["restored"],
               "error": outcome["error"]}
     record["outcome"] = ("applied" if outcome["status"] == "granted" and outcome["changed"] else
                          "unchanged" if outcome["status"] == "granted" else

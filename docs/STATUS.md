@@ -2,7 +2,7 @@
 
 Source reviewed December 20, 2026. Package metadata: **0.2.1**. The 0.3 milestone describes development work. See the [roadmap](ROADMAP.md) for the separate 0.35 proposal.
 
-**Real model calls are blocked** with `capability_isolation_unverified`. Both live preflight and the adapter refuse them. A filesystem sandbox check cannot establish which integrations an authenticated process can access. There is no supported user override.
+**Real model calls are blocked** with `capability_isolation_unverified`. Both live preflight and the adapter refuse them. A filesystem sandbox check cannot establish which integrations an authenticated process can access. There is no supported user override. Without a model, the commands of both CLIs were shown to offer no integration, connector or delegation on December 20, 2026 ([record](validation/README.md#december-20-2026--offered-tools-development-sandbox-and-turns)). An authorized validation with a login has not followed.
 
 | Capability | What you can do in this source | Basis |
 | --- | --- | --- |

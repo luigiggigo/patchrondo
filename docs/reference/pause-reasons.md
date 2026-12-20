@@ -5,7 +5,10 @@ Read the saved reason and the current **Execution** and **Verification** views f
 | Reason | What happened | Safe next step |
 | --- | --- | --- |
 | `capability_isolation_unverified` | External tool access is unknown | [Check provider status](../STATUS.md). Retrying or signing in again cannot validate it. |
-| `unauthorized_capability` | A prohibited tool appeared in the stream | Keep the records private. Inspect possible side effects before further work. |
+| `unauthorized_capability` | The CLI started with, or used, a tool the role was not given | Keep the records private. Inspect possible side effects before further work. |
+| `sandbox_write_denied` | A Codex developer cannot change the task's copy on Windows | Confirm **Allow this copy and continue** if it is offered. Otherwise read the cause in [preparation](../user-guide/preparation.md). |
+| `developer_sandbox_unavailable` | The development sandbox did not run | Update Codex CLI, then resume. Do not switch the sandbox off. |
+| `developer_sandbox_not_confined` | The development sandbox changed a file outside the copy | Stop using that configuration. Check the sandbox settings of Codex before resuming. |
 | `tests_disabled` | Consent is missing | Review [commands and trust](cli.md#2-explicitly-authorize-tests) for this repository. Leave disabled if uncertain. |
 | `verification_error` or `verification_blocked` | A check yielded no usable verdict | Inspect the command, executable, permissions and fresh report. Fix the cause before retrying. |
 | `awaiting_validation` | A required criterion lacks proof | Open Verification, locate the criterion and attach the requested reference or file if appropriate. |

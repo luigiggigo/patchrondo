@@ -68,7 +68,15 @@ the developer the user's own checkout of the project.
 
 Configuration validation and command admission are separate. Older settings can retain developer `extra_args`, Claude MCP configuration, Codex profiles or unreviewed overrides. `agents.command` rejects those values even with risk acknowledgement. It rejects delegated Claude tools as well. Only reviewed configuration overrides can reach Codex, with TOML literal encoding.
 
-Claude receives `--restricted`, `--safe-mode`, `--strict-mcp-config` and a denial of `mcp__*`. Codex always receives `--ignore-user-config`. Neither set of flags certifies the effective capabilities of the installed CLI. Live preflight and `OfficialCLI` independently refuse model calls. A detected unauthorized stream event triggers cancellation and rejection, without proving that earlier actions had no effects.
+Claude receives `--restricted`, `--safe-mode`, `--strict-mcp-config` and a denial of `mcp__*`. Codex always receives `--ignore-user-config`, `features.<name>=false` for each of `EXTERNAL_FEATURES`, `agents.enabled=false` and `web_search`, which is `"disabled"` unless a mode was chosen. No saved setting can put a feature back: those keys are refused.
+
+Why each is there was measured on December 20, 2026 with codex-cli 0.161.0 (native Windows) and 0.160.1 (WSL2). `--ignore-user-config` removes the servers of `config.toml` but not those of installed plugins. The models with code mode list their tools in an input item and in the description of `exec`, not in `tools`. Those that use the second version of delegation offer it with both `multi_agent` features off and lose it with `agents.enabled=false`.
+
+`agents.granted_tools` names what Claude may announce and use. `ClaudeStream` compares the `init` line with it before any answer: every tool must be in the list, `mcp_servers` must be an empty list and every plugin must be built in. A missing or unreadable list is a violation. Later, a tool outside the list is one too. Codex announces no tools in its stream; `mcp_tool_call` and `collab_tool_call` items are violations.
+
+Neither set of flags certifies the effective capabilities of the installed CLI under a login. Live preflight and `OfficialCLI` independently refuse model calls. A detected unauthorized stream event triggers cancellation and rejection, without proving that earlier actions had no effects.
+
+Before a real call can be admitted, live activity must be required, because without it nothing is compared, and an `init` line must have been read before the answer is used.
 
 ## What the CLIs offer
 

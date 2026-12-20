@@ -48,17 +48,31 @@ class FakeLists:
 
     def __init__(self, status="granted", fixable=True, effective=True):
         self.status, self.fixable, self.effective = status, fixable, effective
-        self.inspections = self.repairs = self.version = 0
+        self.inspections = self.repairs = self.version = self.write_repairs = 0
+        self.writing, self.on_write = "missing", None  # what the lists say about a developer changing files
+        self.writable = True  # False: the entry is written and the lists still say it is missing
 
-    def inspect(self, home, worktree, sid=None):
+    def inspect(self, home, worktree, sid=None, *, write=False):
         self.inspections += 1
+        if write:
+            return {"status": self.writing, "reason": None, "sid": USER, "folders": []}
         return {"status": self.status, "reason": "not a managed folder" if self.status == "unmanaged" else None, "sid": USER,
                 "folders": [] if self.status == "unmanaged" else [
                     {"path": str(Path(home) / "worktrees"), "role": "container", "access": self.status, "protected": True,
                      "sddl": f"SDDL-{self.version}-{self.status}", "owner": USER}]}
 
-    def repair(self, home, worktree, sid=None):
+    def repair(self, home, worktree, sid=None, *, write=False):
         self.repairs += 1
+        if write:
+            self.write_repairs += 1
+            if self.write_repairs > 10:
+                raise AssertionError("the same change is made again and again")  # fails at once, never fills the memory
+            if self.on_write is not None:
+                self.on_write()
+            self.writing = "granted" if self.writable else "missing"
+            return {"changed": [{"path": str(worktree), "role": "worktree", "previous_sddl": "D:P(OLD)", "previous_protected": False,
+                                 "added": f"allow {USER} read, write and delete"}],
+                    "restored": False, "error": None, "status": "granted"}
         change = {"path": str(Path(home) / "worktrees"), "role": "container", "previous_sddl": "D:P(OLD)",
                   "previous_protected": True, "added": f"allow {USER} read+execute"}
         if not self.fixable:
@@ -71,6 +85,7 @@ class FakeLists:
 class FakeSandbox:
     def __init__(self, reason=None, **broken):
         self.reason, self.broken, self.probes, self.log = reason, broken, 0, None
+        self.development, self.write_probes = {}, 0  # what differs from a development sandbox that works
 
     def identity(self):
         return ("codex", 1, 1)
@@ -83,6 +98,12 @@ class FakeSandbox:
         if self.log is not None:
             self.log.append("probe")
         return facts(**{"head": head, "git_head": head, **self.broken})
+
+
+    def probe_write(self, home, worktree):
+        self.write_probes += 1
+        return {"token": "t", "begin": "t", "end": "t", "fixture": True, "canary_intact": True, "outside": "refused",
+                "wrote": True, "create": "done", **self.development}
 
 
 class CliStatus:
@@ -289,6 +310,76 @@ class ManagerTests(Base):
                                         repository=self.repo).get("reused"))
         self.assertIsNone(manager.check(self.home, state, live=False, previous=fresh, reviewer_only=True,
                                         repository=self.repo).get("reused"))
+
+    def test_a_codex_developer_must_be_able_to_change_the_worktree(self):
+        record = self.check(roles={"developer": "codex", "reviewer": "claude"})
+        states = self.states(record)
+        self.assertEqual((record["status"], self.sandbox.probes, self.sandbox.write_probes), ("ready", 0, 1))
+        self.assertEqual({states[name] for name in ("develop.start", "develop.write", "develop.outside")}, {"passed"})
+        self.assertEqual((states["sandbox.none"], self.lists.repairs), ("skipped", 0))
+        # Codex on both sides: both sandboxes are asked. A Claude developer is limited by its tools: neither check is there.
+        both = self.check(roles={"developer": "codex", "reviewer": "codex"})
+        self.assertEqual((both["status"], self.sandbox.probes, self.sandbox.write_probes), ("ready", 1, 2))
+        self.assertNotIn("develop.write", self.states(self.check()))
+        self.assertEqual(self.sandbox.write_probes, 2)
+
+    def test_write_access_is_given_only_when_the_user_confirmed_it(self):
+        self.sandbox.development = {"wrote": False, "create": "refused", "create_error": "Access is denied"}
+        roles = {"developer": "codex", "reviewer": "claude"}
+        for confirmed in ((), ("git_trust",)):
+            with self.subTest(confirmed=confirmed):
+                record = self.check(roles=roles, confirmed=confirmed)
+                self.assertEqual((record["status"], record["error_kind"], record["cause"], record["repair"]),
+                                 ("repairable", "sandbox_write_denied", "acl_missing_write", "acl_write"))
+                self.assertEqual((record["repair_available"], record["requires_user_action"], record["attempts"]), (True, True, 0))
+                self.assertEqual((self.lists.repairs, record["repairs"]), (0, []))
+                self.assertNotIn("denied", record["message"])
+        self.lists.on_write = self.sandbox.development.clear  # from now on the sandbox can write
+        record = self.check(roles=roles, confirmed=("acl_write",))
+        self.assertEqual((record["status"], record["repair_applied"], record["attempts"], self.lists.write_repairs),
+                         ("ready", True, 1, 1))
+        self.assertEqual([(entry["repair"], entry["outcome"]) for entry in record["repairs"]], [("acl_write", "applied")])
+
+    def test_a_confirmed_access_that_does_not_help_is_not_tried_again(self):
+        self.sandbox.development = {"wrote": False}
+        record = self.check(roles={"developer": "codex", "reviewer": "claude"}, confirmed=("acl_write",))
+        self.assertEqual((record["status"], record["cause"], record["repair_available"], self.lists.write_repairs),
+                         ("blocked", "sandbox_denied_despite_access_entries", False, 1))
+        # Also when the lists go on saying that the access is missing: one confirmation is one change.
+        self.lists.writing, self.lists.writable = "missing", False
+        record = self.check(roles={"developer": "codex", "reviewer": "claude"}, confirmed=("acl_write",))
+        self.assertEqual((record["error_kind"], record["cause"], self.lists.write_repairs, record["attempts"]),
+                         ("sandbox_write_denied", "acl_missing_write", 2, 1))
+
+    def test_a_refusal_the_policy_cannot_lift_is_only_explained(self):
+        for lists, cause in (("denied", "acl_deny_entry"), ("granted", "sandbox_denied_despite_access_entries"),
+                             ("unmanaged", "worktree_not_managed"), ("unavailable", "acl_unavailable")):
+            with self.subTest(lists):
+                self.lists.writing, self.sandbox.development = lists, {"wrote": False}
+                record = self.check(roles={"developer": "codex", "reviewer": "claude"}, confirmed=("acl_write",))
+                self.assertEqual((record["status"], record["error_kind"], record["cause"], self.lists.write_repairs),
+                                 ("blocked", "sandbox_write_denied", cause, 0))
+
+    def test_a_development_sandbox_that_is_not_confined_is_never_accepted(self):
+        for broken, kind in (({"canary_intact": False}, "developer_sandbox_not_confined"), ({"end": None}, "developer_sandbox_unavailable")):
+            with self.subTest(kind):
+                self.sandbox.development = broken
+                record = self.check(roles={"developer": "codex", "reviewer": "claude"}, confirmed=("acl_write",))
+                self.assertEqual((record["status"], record["error_kind"], record["repair_available"], self.lists.repairs),
+                                 ("blocked", kind, False, 0))
+                self.assertEqual(repair.category(kind), "permanent")
+
+    def test_the_developer_is_not_probed_while_simulated_nor_before_a_review(self):
+        task_id, _path, _worktree = self.task("codex", "codex")
+        manager, state = self.manager(), self.state(task_id)
+        simulated = manager.check(self.home, state, live=False)
+        self.assertEqual((simulated["status"], self.states(simulated)["develop.write"], self.sandbox.write_probes), ("ready", "skipped", 0))
+        first = manager.check(self.home, state, live=True)
+        self.lists.version += 1  # the lists changed: the reviewer's check is made again, the developer's is kept
+        self.sandbox.development = {"wrote": False}
+        again = manager.check(self.home, state, live=True, previous=first, reviewer_only=True)
+        self.assertEqual((again.get("reused"), again["status"], self.sandbox.write_probes, self.states(again)["develop.write"]),
+                         (None, "ready", 1, "passed"))
 
     def test_the_checks_can_be_switched_off(self):
         with patch.dict(os.environ, {environment.SWITCH: "0"}):
@@ -715,7 +806,7 @@ class InterfaceTests(ServerCase):
     def test_repair_is_refused_when_it_must_not_run(self):
         task_id, path = self.add_task(self.project)
         url = f"{self.base}/tasks/{task_id}/repair"
-        for body in ({"confirm": ["acl"]}, {"confirm": "git_trust"}, {"resume": "yes"}, {"elevate": True}, {"confirm": ["*"]}):
+        for body in ({"confirm": ["acl"]}, {"confirm": ["acl_write", "acl"]}, {"confirm": "git_trust"}, {"resume": "yes"}, {"elevate": True}, {"confirm": ["*"]}):
             with self.subTest(body=body):
                 self.assertEqual(self.post(url, body)[0].status, 400)
         (path / ".run.lock").write_text("{}", encoding="utf-8")

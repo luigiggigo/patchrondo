@@ -142,7 +142,7 @@ class StreamingAdapterTests(unittest.TestCase):
                 self.assertFalse((self.runs / "reviewer.reply.md").exists())
 
     def test_the_answer_is_the_final_result_and_the_stream_is_only_recorded(self):
-        stream = jsonl({"type": "system", "subtype": "init", "model": "m"}, text("I will write the file"),
+        stream = jsonl({"type": "system", "subtype": "init", "model": "m", "tools": ["Read"], "mcp_servers": []}, text("I will write the file"),
                        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 3, "result": "## Changes\n\nDone — è fatto."})
         reply = self.invoke("claude", "developer", (stream, Result(0, "", ""), None))
         self.assertEqual(reply.text, "## Changes\n\nDone — è fatto.")

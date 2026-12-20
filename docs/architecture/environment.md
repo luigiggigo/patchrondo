@@ -38,10 +38,13 @@ Simulations skip real probes. `providers.probe` permits only the exact `PROBES` 
 | `agents` | `cli.<provider>` for the developer and the reviewer: installed, logged in | `cli_missing`, `authentication` |
 | `project` | `git.ownership`: `git rev-parse HEAD` in the worktree | `git_dubious_ownership` (any other Git failure is raised as before) |
 | `sandbox` | `acl.worktree` (Windows), then the nine probe checks | `sandbox_access_denied`, `sandbox_cwd_unavailable`, `sandbox_not_read_only`, `sandbox_unverified`, `sandbox_unavailable`, `sandbox_git_failed` |
+| `sandbox` | the three `develop.*` checks of a Codex developer | `sandbox_write_denied`, `developer_sandbox_unavailable`, `developer_sandbox_not_confined` |
 
 A login that the status command could not confirm either way does not stop the
-run. The sandbox stage applies to a Codex reviewer; a Claude reviewer is
-limited by its tool list and has no operating-system sandbox to probe.
+run. The sandbox stage applies to a Codex reviewer and, since December 20,
+2026, to a Codex developer. Claude Code is limited by its tool list and has no
+operating-system sandbox to probe. Before a review the developer is not
+probed again: the results of its own check stay in the record.
 
 **The record.** Saved by the engine in `state.json` under `environment`, with
 the pause, whatever the outcome:
@@ -105,6 +108,22 @@ its writes is not evidence: `sandbox_not_read_only` is decided by the files,
 and `sandbox_unverified` means that no refusal was demonstrated. The target
 repository's tests are never run by a check.
 
+**The developer's probe.** The same command with the profile `:workspace`,
+which is what `codex exec --sandbox workspace-write` uses, runs one script
+(`preflight.write_script`, run with codex-cli 0.161.0 on native Windows on
+December 20, 2026):
+
+| Check | Passed when |
+|---|---|
+| `develop.start` | the script printed its begin and end marker with the token of this probe |
+| `develop.write` | a new file in the worktree holds the line it was created with and the line added to it |
+| `develop.outside` | a file beside the worktree was seen by an attempt to overwrite it and is what PatchRondo wrote |
+
+The disk decides here too. `developer_sandbox_not_confined` wins over the
+other results, also when the script did not finish. The probe's file is
+removed afterwards; one left by a probe that died is removed by a later one
+only if its name and its content are the probe's.
+
 **Access policy on Windows** (`winacl.py`). Measured with codex-cli 0.161.0
 and `[windows] sandbox = "unelevated"`: the restricted token of the read-only
 sandbox reads where the list names the user, Users, Authenticated Users or
@@ -119,6 +138,14 @@ Administrators and OWNER RIGHTS; Python 3.11.3 does not restrict it.
 | `<state>/worktrees` | read and execute, inherited by files and sub-folders |
 | the worktree, when its list does not inherit | the same |
 | the state directory; `projects` and the home of a multi-project home | read attributes, on that folder only, and only when its parent cannot be listed |
+
+| the worktree of one task, only after the user confirmed it | read, write and delete, inherited by files and sub-folders |
+
+The last row exists for a Codex developer. Measured on December 20, 2026 with
+codex-cli 0.161.0 and Python 3.13.3: without that entry the `:workspace`
+sandbox could write nothing; with it, it wrote in that worktree, not in
+another task's and not in `tasks/`, and the reviewer's `:read-only` sandbox
+still wrote nowhere. The mask has no right to change the owner or the list.
 
 Nothing else is written: no entry for a group, no change to an existing entry,
 no deny entry removed, no folder above the home, no elevation. "Read
@@ -139,10 +166,16 @@ nothing left that the policy allows: the record is `blocked`. `git_trust` runs
 only when the caller passes it in `confirmed`, which only the interface does,
 after the user confirmed it for that task: `git config --global --add
 safe.directory <folder>` for the project's repository and the task's worktree,
-skipping what is already listed and never writing a wildcard.
+skipping what is already listed and never writing a wildcard. `acl_write`, the
+last row above, has the same rule: the sandbox must have refused the write,
+the access list must lack the entry, and the user must have confirmed it for
+that task. It is made once per check, and the sandbox is asked again.
+`sandbox_write_denied` with a deny entry, an unmanaged folder or a list that
+already allows writing has no repair.
 
 **The interface.** `POST …/tasks/<id>/repair` runs the same check in the
-server process, under the task lock, with `confirm` limited to `git_trust`,
+server process, under the task lock, with `confirm` limited to `git_trust`
+and `acl_write` (`app.CONFIRMABLE_REPAIRS`),
 saves the record and its events, and starts the run when `resume` is true and
 the record is ready. `POST /api/projects/<id>/start` is `new_task` followed by
 `start_run` under one request ID. The page shows `task.environment` and
@@ -151,8 +184,9 @@ while the saved record is `checking` and the backend verifies a running
 process.
 
 **Limits.** The sandbox is probed on native Windows only; on Linux, macOS and
-WSL2 the sandbox checks are skipped. Only the read-only profile is probed: a
-Codex developer's `workspace-write` sandbox is not. The probe reflects the
+WSL2 the sandbox checks are skipped. A developer set to `read-only` or
+`danger-full-access` is probed with `:workspace` all the same, and additional
+folders are not probed. The probe reflects the
 Codex configuration at that moment. A CLI with another `codex sandbox` syntax
 is not probed until its form is read from that CLI and added. Access lists
 inside the user's repository, including its `.git` directory, are never

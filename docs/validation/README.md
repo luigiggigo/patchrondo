@@ -2,6 +2,51 @@
 
 Start with the [provider assessment](provider-validation.md) and [known limitations](known-limitations.md). A simulated pass covers orchestration. A real-provider observation covers the tested configuration at that time. A CI run covers its own revision.
 
+## December 20, 2026 · Offered tools, development sandbox and turns
+
+Working sources on top of `29e12f3`. Windows 11 with claude 2.1.295 and
+codex-cli 0.161.0; WSL2 with claude 2.1.302 and codex-cli 0.160.1. No model
+was asked, no login was sent and no quota was used. Nothing here admits a
+real call.
+
+**Tools each command offers** (`tools/provider_inventory.py --own-home`, exit 0
+on both systems). The tool starts the real command of each role against an
+endpoint on this computer, with planted servers and hooks.
+
+| Measured | Windows | WSL2 |
+| --- | --- | --- |
+| Control run without the restrictions | All planted Claude servers and hooks started, and the planted Codex servers | Same |
+| Claude developer | Edit, Glob, Grep, Read, Write; nothing planted started | Same |
+| Claude reviewer | Glob, Grep, Read, StructuredOutput; nothing planted started | Same |
+| Codex developer and reviewer | Shell, patch, image, wait, clock and question tools of the CLI; no server, connector, plugin, web search or delegation | Same |
+| Codex reviewer with each of the 8 visible models of the catalog | Nothing beyond the list above | Same |
+| Codex with the user's own home | Nothing beyond the list above; the hosts it tried were refused by the local proxy | Same |
+
+Before the correction, `--ignore-user-config` alone left resource tools of
+installed plugins, web search and goals on offer under the user's own home.
+Models that use the newer delegation tools also kept them with
+`multi_agent` off. `agents.enabled=false` removed them.
+
+**Development sandbox on Windows.** `tests/test_sandbox_real.py` with
+`PATCHRONDO_REAL_SANDBOX=1` passed 6 of 6 on Python 3.13.3 and on 3.11.3.
+With the access lists that Python 3.13 gives a new state folder, the
+developer's sandbox could not change the worktree. After the confirmed change
+it could. The reviewer's sandbox still could not, and the worktree of another
+task stayed out of reach.
+
+**Turns.** The count uses the response IDs of recorded and scripted streams.
+No new real stream was made, so the count of a real call that reaches its limit
+is not confirmed.
+
+**Suites.** The counts of the test suite, the reliability scenarios, the
+recovery checks and the browser check of the same sources are in the
+[baseline of the Phase 3 audit](../phase3/audit.md#9-baseline).
+
+Not run: any call to a real model, for any role or platform. The
+[inventory](../TESTING.md#which-tools-a-command-offers-no-model) lists tools on
+offer. It does not show what a model does with them, nor what an account, a
+managed policy or another version adds.
+
 ## December 20, 2026 · Isolation and documentation checks
 
 The working sources for the isolation change in `18c7585` were exercised with scripted providers. The targeted 385-test selection covered isolation, activity, agents, attempts, environment, live activity, native resume, sessions, supervision, verification and lock recovery. On Windows with Python 3.13, 9 were skipped. On WSL2 with Python 3.12, 13 were skipped. Both commands exited 0. Some subprocess tests emitted resource warnings. The separate recovery-check, process, dashboard Stop and coherence selection ran 73 tests on each platform with 6 skips each and exit 0.

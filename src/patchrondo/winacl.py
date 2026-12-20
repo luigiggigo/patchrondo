@@ -22,6 +22,15 @@ The policy here is the smallest change measured to fix that:
   the list they have, and "read attributes" opens no content and no listing,
   so task state, transcripts and locks stay unreadable from that sandbox.
 
+One more change exists, and only for a person who confirmed it for that task
+(`repair` with `write`): an inheritable entry for the current user with read,
+write and delete, on the task's own worktree. A Codex developer needs it where
+the list names the user only through OWNER RIGHTS, for the same reason. With
+codex-cli 0.161.0 and Python 3.13.3, measured on December 20, 2026: without it
+the `:workspace` sandbox could write nothing in the worktree; with it, it wrote
+there and neither in another task's worktree nor in `tasks/`, and the
+`:read-only` sandbox of a reviewer still wrote nowhere.
+
 Only allow entries for the current user are ever added. Entries for other
 users or groups are never added, removed or rewritten, a deny entry is never
 removed, and nothing here elevates. Every change is preceded by a copy of the
@@ -45,6 +54,7 @@ READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE: list, rea
 READ_BITS = 0x00000001 | 0x00000020 | 0x00000080  # read data / list, execute / traverse, read attributes
 READ_ATTRIBUTES = 0x00000080  # that a folder exists and what kind it is: no content, no listing
 LIST = 0x00000001  # list a folder, which also shows the attributes of what is in it
+MODIFY = 0x001301BF  # READ_EXECUTE, FILE_GENERIC_WRITE and DELETE: no change of owner or of the list itself
 OBJECT_INHERIT, CONTAINER_INHERIT, NO_PROPAGATE, INHERIT_ONLY, INHERITED = 0x01, 0x02, 0x04, 0x08, 0x10
 INHERITABLE = OBJECT_INHERIT | CONTAINER_INHERIT
 _GENERIC = ((0x80000000, 0x00120089), (0x40000000, 0x00120116), (0x20000000, 0x001200A0), (0x10000000, 0x001F01FF))
@@ -267,12 +277,12 @@ def grant(path, sid: str, *, rights: int, inheritable: bool) -> None:
 
     Existing entries are kept as they are, the protection of the list is not
     changed, and an entry that already gives these rights is not duplicated.
-    Only the two masks of the policy can be granted.
+    Only the three masks of the policy can be granted.
     """
     if not SID.fullmatch(sid):
         raise ValueError("Not a security identifier")
-    if rights not in (READ_EXECUTE, READ_ATTRIBUTES):
-        raise ValueError("Only reading, or reading attributes, can be granted")
+    if rights not in (READ_EXECUTE, READ_ATTRIBUTES, MODIFY):
+        raise ValueError("Only the rights of the policy can be granted")
     advapi, kernel = _api()
     trustee, dacl, descriptor, merged = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
     if not advapi.ConvertStringSidToSidW(sid, ctypes.byref(trustee)):
@@ -336,7 +346,8 @@ def is_reparse_point(path) -> bool:
 
 # --- policy -------------------------------------------------------------------------
 
-ADDED = {READ_EXECUTE: "read+execute, inherited by files and sub-folders", READ_ATTRIBUTES: "read attributes, this folder only"}
+ADDED = {READ_EXECUTE: "read+execute, inherited by files and sub-folders", READ_ATTRIBUTES: "read attributes, this folder only",
+         MODIFY: "read, write and delete, inherited by files and sub-folders"}
 
 
 def _folders(home: Path, worktree: Path) -> tuple[Path, Path]:
@@ -388,6 +399,17 @@ def managed_worktree(home: Path, worktree: Path) -> str | None:
     return None
 
 
+def _entry(folder: Path, role: str, state: str, acl: Acl) -> dict:
+    return {"path": str(folder), "role": role, "access": state, "protected": acl.protected, "sddl": acl.sddl, "owner": acl.owner}
+
+
+def _writable(home: Path, sid: str, worktree: Path) -> list[dict]:
+    """The worktree alone, with what its list says about changing files in it. Reads only."""
+    folder = _folders(home, worktree)[1]
+    acl = read(folder)
+    return [_entry(folder, "worktree", access(acl, sid, inheritable=True, rights=MODIFY), acl)]
+
+
 def _survey(home: Path, sid: str, worktree: Path | None = None) -> list[dict]:
     """Every folder the policy covers with what its list grants, outermost first. Reads only.
 
@@ -395,10 +417,6 @@ def _survey(home: Path, sid: str, worktree: Path | None = None) -> list[dict]:
     own list says so or when the folder it is in can be listed. Ancestors that
     are links are not surveyed: nothing is changed through a link.
     """
-    def entry(folder: Path, role: str, state: str, acl: Acl) -> dict:
-        return {"path": str(folder), "role": role, "access": state, "protected": acl.protected, "sddl": acl.sddl,
-                "owner": acl.owner}
-
     folders = []
     chain = ancestors(home)
     if not any(is_reparse_point(folder) or not folder.is_dir() for folder in chain):
@@ -409,29 +427,30 @@ def _survey(home: Path, sid: str, worktree: Path | None = None) -> list[dict]:
         for folder in chain:
             acl = read(folder)
             state = access(acl, sid, rights=READ_ATTRIBUTES)
-            folders.append(entry(folder, "ancestor", "granted" if state == "missing" and listed else state, acl))
+            folders.append(_entry(folder, "ancestor", "granted" if state == "missing" and listed else state, acl))
             listed = access(acl, sid, rights=LIST) == "granted"
     container = Path(home) / "worktrees"
     for folder, role in [(container, "container")] + ([(_folders(home, worktree)[1], "worktree")] if worktree else []):
         acl = read(folder)
-        folders.append(entry(folder, role, access(acl, sid, inheritable=True), acl))
+        folders.append(_entry(folder, role, access(acl, sid, inheritable=True), acl))
     return folders
 
 
-def _apply(folders: list[dict], sid: str, changed: list[dict]) -> None:
+def _apply(folders: list[dict], sid: str, changed: list[dict], *, write: bool = False) -> None:
     """Grant what `folders` lack, recording each change with the list it replaces before it is made."""
     for folder in folders:
-        rights = READ_ATTRIBUTES if folder["role"] == "ancestor" else READ_EXECUTE
+        rights = MODIFY if write else READ_ATTRIBUTES if folder["role"] == "ancestor" else READ_EXECUTE
         current, state = folder, folder["access"]
-        if rights == READ_EXECUTE:
+        if rights != READ_ATTRIBUTES:
             # Read again: the grant on the worktrees folder reaches a worktree that inherits from it.
             acl = read(folder["path"])
-            current, state = {"sddl": acl.sddl, "protected": acl.protected}, access(acl, sid, inheritable=True)
+            current, state = ({"sddl": acl.sddl, "protected": acl.protected},
+                              access(acl, sid, inheritable=True, rights=rights))
         if state != "missing":
             continue
         changed.append({"path": folder["path"], "role": folder["role"], "previous_sddl": current["sddl"],
                         "previous_protected": current["protected"], "added": f"allow {sid} {ADDED[rights]}"})
-        grant(folder["path"], sid, rights=rights, inheritable=rights == READ_EXECUTE)
+        grant(folder["path"], sid, rights=rights, inheritable=rights != READ_ATTRIBUTES)
 
 
 def prepare(home: Path) -> bool:
@@ -454,8 +473,11 @@ def prepare(home: Path) -> bool:
         return False
 
 
-def inspect(home: Path, worktree: Path, sid: str | None = None) -> dict:
+def inspect(home: Path, worktree: Path, sid: str | None = None, *, write: bool = False) -> dict:
     """What the lists of the folders the policy covers say about the reviewer reading the worktree.
+
+    With `write`, what the worktree's own list says about a developer's
+    sandbox changing files in it; no other folder is looked at.
 
     `status` is "granted", "missing" (the allowed repair applies), "denied" (a
     deny entry names the user: a deliberate customization that is left alone),
@@ -468,7 +490,7 @@ def inspect(home: Path, worktree: Path, sid: str | None = None) -> dict:
         return {"status": "unmanaged", "reason": reason, "folders": []}
     try:
         sid = sid or current_user_sid()
-        folders = _survey(home, sid, worktree)
+        folders = _writable(home, sid, worktree) if write else _survey(home, sid, worktree)
     except OSError as exc:
         return {"status": "unavailable", "reason": str(exc), "folders": []}
     states = {folder["access"] for folder in folders}
@@ -476,15 +498,18 @@ def inspect(home: Path, worktree: Path, sid: str | None = None) -> dict:
     return {"status": status, "reason": None, "sid": sid, "folders": folders}
 
 
-def repair(home: Path, worktree: Path, sid: str | None = None) -> dict:
+def repair(home: Path, worktree: Path, sid: str | None = None, *, write: bool = False) -> dict:
     """Give the current user what the policy allows: read access to the worktree, attributes of its ancestors.
+
+    With `write`, the change a person confirmed for this task: the current
+    user may change files in this worktree, and nothing else is touched.
 
     Idempotent: a folder whose list already grants it is not written. Each
     change is recorded with the list it replaced; if a later step fails, or the
     result does not verify, the recorded lists are put back. Returns
     {"changed": [...], "restored": bool, "error": str | None, "status": ...}.
     """
-    before = inspect(home, worktree, sid)
+    before = inspect(home, worktree, sid, write=write)
     result = {"changed": [], "restored": False, "error": None, "status": before["status"]}
     if before["status"] != "missing":
         if before["status"] in {"unmanaged", "unavailable", "denied"}:
@@ -492,15 +517,15 @@ def repair(home: Path, worktree: Path, sid: str | None = None) -> dict:
         return result
     sid = before["sid"]
     try:
-        _apply(before["folders"], sid, result["changed"])
-        after = inspect(home, worktree, sid)
+        _apply(before["folders"], sid, result["changed"], write=write)
+        after = inspect(home, worktree, sid, write=write)
         if after["status"] != "granted":
             raise AclError(f"The access entries were written but do not verify ({after['status']})")
         result["status"] = "granted"
     except OSError as exc:
         result["error"] = str(exc)
         result["restored"] = rollback(result["changed"])
-        result["status"] = inspect(home, worktree, sid)["status"]
+        result["status"] = inspect(home, worktree, sid, write=write)["status"]
     return result
 
 

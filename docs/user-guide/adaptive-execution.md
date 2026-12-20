@@ -32,8 +32,10 @@ recorded (since November 8, 2026):
   when the step first starts: a Resume, a retry after a usage limit and an
   edited configuration do not change them for that step. The next step
   starts with the configuration of then.
-- **Usage, observed and charged.** Claude's turns come from its own final
-  result, Codex's tokens from its completed turns; a value the CLI did not
+- **Usage, observed and charged.** Claude's turns are the model's responses in
+  its activity (one response that starts several tools is one turn), or, with
+  live activity off, the number in its final result, which can be higher.
+  Codex's tokens come from its completed turns. A value the CLI did not
   report stays unknown and is charged as the most the call was allowed. The
   step and task budgets of the profile are charged, once per call, and are
   never reset by a failure or a Resume. **Unless the task opted in to

@@ -122,7 +122,7 @@ class FakeCLI:
     def claude(self, argv, cwd, stdin, reviewer, plan):
         if plan.get("error"):
             return [], 1, "boom: the CLI failed\n"
-        lines = [{"type": "system", "subtype": "init", "model": "fake", "tools": ["Read"]},
+        lines = [{"type": "system", "subtype": "init", "model": "fake", "tools": ["Read"], "mcp_servers": []},
                  {"type": "assistant", "message": {"content": [{"type": "text", "text": plan.get("say", "Working")}]}}]
         if plan.get("quota"):
             return lines + [{"type": "result", "subtype": "success", "is_error": True,

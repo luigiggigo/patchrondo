@@ -158,7 +158,7 @@ class CaptureTests(unittest.TestCase):
         prose = f'Note: "session_id": "{B}"'
         claude = self.feed(
             "claude", "developer",
-            f'{{"type":"system","subtype":"init","session_id":"{A}","model":"m","tools":[]}}',
+            f'{{"type":"system","subtype":"init","session_id":"{A}","model":"m","tools":[],"mcp_servers":[]}}',
             f'{{"type":"assistant","message":{{"content":[{{"type":"text","text":{prose!r}}}]}}}}'.replace("'", '"'),
             f'{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t","content":"{B}"}}]}}}}',
             f'{{"type":"system","subtype":"hook","session_id":"{B}"}}',
@@ -346,6 +346,16 @@ class CommandTests(unittest.TestCase):
         for blocked in (["--continue"], ["--fork-session"], ["--session-id", B]):
             with self.subTest(blocked=blocked), self.assertRaises(ValueError):
                 self.build(values={"extra_args": blocked, "risk_acknowledged": True})
+
+    def test_the_resume_form_checks_the_finished_command_itself(self):
+        # `command` refuses such arguments before: the resume form must not depend on it.
+        base = agents.command("claude", "developer", {}, workspace=Path("/work"), live=True)
+        with patch("patchrondo.agents.command", return_value=list(base)):
+            self.assertEqual(self.build(), base[:2] + ["--resume", A] + base[2:])
+        for extra in (["--continue"], ["-c"], ["--fork-session"], ["--session-id", B], ["--model", A]):
+            with self.subTest(extra=extra), patch("patchrondo.agents.command", return_value=[*base, *extra]), \
+                    self.assertRaisesRegex(ValueError, "names one session"):
+                self.build()
 
     def test_codex_resume_form_places_options_after_resume_and_keeps_the_sandbox(self):
         found = synthetic_codex()
