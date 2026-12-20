@@ -254,6 +254,23 @@ export function configured(record) {
   return [record?.model, record?.effort ? `effort ${record.effort}` : null].filter(Boolean).join(" · ");
 }
 
+// What a step started with, as its event says it: its configuration, its CLI's version, the excerpts of the project it was given.
+function startedWith(event) {
+  return [configured(event) || null, typeof event.cli_version === "string" ? `CLI ${event.cli_version}` : null,
+    Array.isArray(event.retrieved) ? `${plural(event.truncated?.retrieved ?? event.retrieved.length, "excerpt")} of the project given` : null]
+    .filter(Boolean).join(" · ") || null;
+}
+
+// What a call used, as its CLI reported it. What it did not report is not said, and never shown as 0; the cost is the CLI's own estimate.
+export function used(record) {
+  if (!record || typeof record !== "object") return null;
+  const cost = record.cost_usd;
+  return [typeof record.effective_model === "string" ? record.effective_model : null,
+    Number.isInteger(record.turns) ? plural(record.turns, "turn") : null,
+    Number.isInteger(record.tokens) ? `${record.tokens.toLocaleString("en-US")} tokens` : null,
+    Number.isFinite(cost) && cost > 0 ? `about $${cost.toFixed(4)}, estimated by the CLI` : null].filter(Boolean).join(" · ") || null;
+}
+
 // A persisted history entry as a sentence. Nothing here is inferred beyond the entry itself.
 export function describeEvent(event, task) {
   const dev = agentName(task?.developer), rev = agentName(task?.reviewer);
@@ -261,15 +278,15 @@ export function describeEvent(event, task) {
   switch (event.event) {
     case "run_started":
       return { text: event.previous_status === "ready" ? "Run started" : "Run resumed", tone: "accent", icon: "play" };
-    case "development_started": return { text: `${dev} started development`, tone: "accent", icon: "code", detail: configured(event) || null };
+    case "development_started": return { text: `${dev} started development`, tone: "accent", icon: "code", detail: startedWith(event) };
     case "agent_settings_refreshed":
       return { text: `The ${event.role || "next"} step will start with the current agent settings`, tone: "neutral", icon: "user", detail: "Asked for by you; the step no longer keeps the settings it first started with" };
-    case "development_completed": return { text: `${agentName(event.agent) || dev} finished development · handoff saved`, tone: "ok", icon: "code" };
-    case "test_draft_started": return { text: `${dev} started writing tests, as you asked`, tone: "accent", icon: "flask", detail: configured(event) || null };
+    case "development_completed": return { text: `${agentName(event.agent) || dev} finished development · handoff saved`, tone: "ok", icon: "code", detail: used(event.call) };
+    case "test_draft_started": return { text: `${dev} started writing tests, as you asked`, tone: "accent", icon: "flask", detail: startedWith(event) };
     case "test_draft_completed":
       return { text: `${dev} wrote tests · ${plural(event.files ?? 0, "file")} changed, ${plural(event.commands ?? 0, "command")} proposed`, tone: "ok", icon: "flask",
-        detail: "Proposed, not run: tests stay disabled until you allow them" };
-    case "test_draft_failed": return { text: `${dev} did not write tests`, tone: "warn", icon: "flask", detail: humanize(event.kind || "") || null };
+        detail: ["Proposed, not run: tests stay disabled until you allow them", used(event.call)].filter(Boolean).join(" · ") };
+    case "test_draft_failed": return { text: `${dev} did not write tests`, tone: "warn", icon: "flask", detail: [humanize(event.kind || ""), used(event.call)].filter(Boolean).join(" · ") || null };
     case "tests_started": return { text: `Tests started (${plural(event.commands ?? 0, "command")})`, tone: "accent", icon: "flask" };
     case "tests_completed":
       if (statuses.includes("timeout")) return { text: "Tests timed out", tone: "warn", icon: "flask" };
@@ -281,12 +298,13 @@ export function describeEvent(event, task) {
       if (statuses.length && statuses.every((s) => s === "passed") && !(event.truncated && typeof event.truncated === "object" && "statuses" in event.truncated))
         return { text: "Tests passed", tone: "ok", icon: "flask" };
       return { text: "Tests completed", tone: "neutral", icon: "flask", detail: "This event does not say how every command ended: the Tests tab has the results" };
-    case "review_started": return { text: `${rev} started the review`, tone: "accent", icon: "eye", detail: configured(event) || null };
+    case "review_started": return { text: `${rev} started the review`, tone: "accent", icon: "eye", detail: startedWith(event) };
     case "review_completed": {
       const verdict = VERDICTS[event.verdict];
       const reported = VERDICTS[event.reported];
       return { text: `${rev}: ${verdict ? verdict.label.toLowerCase() : event.verdict}`, tone: verdict?.tone || "neutral", icon: "eye",
-               detail: event.reported ? `It answered “${reported ? reported.label.toLowerCase() : event.reported}”; settled from what it said about each criterion` : null };
+               detail: [event.reported ? `It answered “${reported ? reported.label.toLowerCase() : event.reported}”; settled from what it said about each criterion` : null,
+                        used(event.call)].filter(Boolean).join(" · ") || null };
     }
     case "acceptance_planned":
       return { text: `Criteria recorded for this task (${event.criteria ?? 0})`, tone: "neutral", icon: "tasks",
@@ -343,14 +361,14 @@ export function describeEvent(event, task) {
                detail: [event.turn_limit ? `up to ${event.turn_limit} turns` : null, event.timeout_seconds ? `timeout ${event.timeout_seconds} s` : null].filter(Boolean).join(" · ") || null };
     case "attempt_ended": {
       const [word, tone] = CALL_OUTCOMES[event.outcome] || [humanize(event.outcome || "ended"), "neutral"];
-      return { text: `Call ${event.attempt || ""} ${word}`, tone, icon: "info", detail: TERMINATIONS[event.termination] || null };
+      return { text: `Call ${event.attempt || ""} ${word}`, tone, icon: "info", detail: [TERMINATIONS[event.termination], event.termination === "not_started" ? null : used(event)].filter(Boolean).join(" · ") || null };
     }
     case "attempt_released":
       return { text: `You released call ${event.attempt || ""}`, tone: "neutral", icon: "user", detail: "You stated that its processes stopped; nothing was run, and what it did stays unknown" };
     case "attempt_reconciled":
       return { text: `Call ${event.attempt || ""} found ended after its run was lost`, tone: "neutral", icon: "info", detail: "Its processes were shown gone; nothing was run, and what it did stays unknown" };
     case "task_completed": return { text: "Task completed", tone: "ok", icon: "check" };
-    case "task_paused": return { text: `Paused: ${PAUSE_REASONS[event.reason] || humanize(event.reason).toLowerCase()}`, tone: "warn", icon: "pause" };
+    case "task_paused": return { text: `Paused: ${PAUSE_REASONS[event.reason] || humanize(event.reason).toLowerCase()}`, tone: "warn", icon: "pause", detail: used(event.call) };
     case "task_blocked": return { text: `Blocked: ${(ERRORS[event.reason]?.title || humanize(event.reason)).toLowerCase()}`, tone: "danger", icon: "x" };
     case "environment_repaired": {
       const [word, tone] = REPAIR_OUTCOMES[event.outcome] || [humanize(event.outcome), "neutral"];

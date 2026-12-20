@@ -455,19 +455,25 @@ def _reviewed(review: dict, entry: dict, recorded: list[str]) -> dict:
             **({"normalized": review["normalized"]} if review.get("normalized") else {})}
 
 
-def _context(home: Path, cfg: dict, path: Path, state: dict, workspace: Path, role: str) -> str:
-    """Retrieved repository excerpts for a prompt; retrieval failures never stop the loop."""
+def _context(home: Path, cfg: dict, path: Path, state: dict, workspace: Path, role: str) -> tuple[str, dict, str | None]:
+    """Retrieved repository excerpts for a prompt: (the text, what the step's event says of it, why the search failed).
+
+    The event names each excerpt that is in the text by path, lines and
+    digest (`retrieved`, empty when nothing matched), so that what an agent
+    was given can be told later; it says nothing when retrieval is off or
+    failed. A failure never stops the loop.
+    """
     settings = cfg["rag"]
     if not settings["enabled"]:
-        return ""
+        return "", {}, None
     notes = _read(path, "feedback.md" if role == "developer" else "handoff.md", 8000)
     query = "\n".join([state["title"], _read(path, "task.md"), notes, *changes(workspace)])
     try:
-        return rag.retrieve(home, workspace, query, max_chunks=settings["max_chunks"],
-                            max_chars=settings["max_chars"])
+        text, references = rag.retrieve(home, workspace, query, max_chunks=settings["max_chunks"],
+                                        max_chars=settings["max_chars"])
     except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
-        _event(state, "retrieval_failed", role=role, message=str(exc)[:300])
-        return ""
+        return "", {}, str(exc)[:300]
+    return text, {"retrieved": references}, None
 
 
 def _context_section(context: str) -> str:
@@ -650,6 +656,22 @@ def _configured(settings: dict) -> dict:
     return {key: settings[key] for key in ("model", "effort") if settings.get(key)}
 
 
+def _called(state: dict, role: str, settings: dict, *, checked: bool) -> dict:
+    """What the event that starts a step says about who it calls: the provider, its configuration and its CLI's version.
+
+    The version is the one the CLI printed at this run's environment check
+    (`checked`: the run makes one, and it always precedes the first call).
+    Without that check, or when the CLI answered in another form, the event
+    names none: a version is never taken from an earlier run.
+    """
+    provider, version = state[role], None
+    record = state.get("environment") if checked else None
+    for check in (record.get("checks") or []) if isinstance(record, dict) else []:
+        if isinstance(check, dict) and check.get("id") == f"cli.{provider}":
+            version = sessions.version_of(provider, check.get("version"))
+    return {"provider": provider, **_configured(settings), **({"cli_version": version} if version else {})}
+
+
 def _instructions(settings: dict) -> str:
     extra = settings.get("instructions")
     return f"\n## Additional instructions from the user's agent settings\n{extra}\n" if extra else ""
@@ -825,6 +847,19 @@ def _unused(provider: str) -> dict:
     turns = execution.Usage(execution.Unit.CLAUDE_TURNS, execution.Availability.OBSERVED, 0) if provider == "claude" \
         else execution.Usage(execution.Unit.CLAUDE_TURNS, execution.Availability.NOT_APPLICABLE)
     return {"turns": turns, "tokens": execution.Usage(execution.Unit.TOKENS, execution.Availability.OBSERVED, 0)}
+
+
+def _measured(role: str, observation, began: float) -> dict | None:
+    """What a call without an attempt record showed, for the event of its step; None when its CLI was never started.
+
+    `elapsed_seconds` is PatchRondo's clock; the rest is what the CLI
+    reported. What it did not report is not there: unknown, never 0.
+    """
+    if observation is None or not observation.called:
+        return None
+    return {"role": role, "elapsed_seconds": math.ceil(max(0.0, time.monotonic() - began)),
+            **{name: value for name, value in (("turns", observation.turns), ("tokens", observation.tokens))
+               if value is not None}, **observation.details()}
 
 
 def _ended_event(state: dict, item: execution.AttemptRecord, **extra) -> None:
@@ -1313,8 +1348,18 @@ def _attempt(adapter, path: Path, state: dict, role: str, prompt: str, workspace
     """
     check_stop()
     if record is None:
-        reply = _invoke(adapter, path, state, role, prompt, workspace, run_dir, settings)
-        return reply, run_dir, accept(reply) if accept is not None else None
+        # No attempt records this call, so the event of its step says what it used (`_measured`): its reply, or its
+        # failure, brings it there.
+        seen = providers.Observation(watch=False) if getattr(adapter, "metered", False) else None
+        began = time.monotonic()
+        try:
+            reply = _invoke(adapter, path, state, role, prompt, workspace, run_dir, settings, observation=seen)
+            if seen is not None:
+                reply.measured = _measured(role, seen, began)
+            return reply, run_dir, accept(reply) if accept is not None else None
+        except BaseException as exc:
+            exc.measured = _measured(role, seen, began)
+            raise
     step = record.step
     if not getattr(adapter, "configurable", False):
         # Such an adapter is never given settings, so the step's frozen turn limit and timeout could not bind its call.
@@ -1391,7 +1436,8 @@ def _attempt(adapter, path: Path, state: dict, role: str, prompt: str, workspace
         elif item.provider == "claude":
             usage = {"turns": execution.Usage.reported(execution.Unit.CLAUDE_TURNS,
                                                        observation.turns if observation is not None else None),
-                     "tokens": execution.Usage.unknown(execution.Unit.TOKENS)}
+                     "tokens": execution.Usage.reported(execution.Unit.TOKENS,
+                                                        observation.tokens if observation is not None else None)}
         else:
             usage = {"tokens": execution.Usage.reported(execution.Unit.TOKENS,
                                                         observation.tokens if observation is not None else None)}
@@ -1407,7 +1453,8 @@ def _attempt(adapter, path: Path, state: dict, role: str, prompt: str, workspace
         current["record"] = latest.update(ended)
         state[execution.KEY] = current["record"].to_dict()
         launch = observation.launch if observation is not None else None
-        _ended_event(state, ended, **({"left_behind": True} if launch is not None and launch.left_behind else {}))
+        _ended_event(state, ended, **(observation.details() if observation is not None else {}),
+                     **({"left_behind": True} if launch is not None and launch.left_behind else {}))
         if held is not None and launch is not None:
             held.update(tree=launch.process_tree, refused=launch.kill_refused, ended=launch.tree_ended,
                         left=launch.left_behind)
@@ -2519,7 +2566,7 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
     if not workspace.is_dir():
         raise RuntimeError(f"Missing worktree: {workspace}")
     manager, live, adapter = _callers(cfg, adapter, environment, clock)
-    with TaskLock(path, force=force_unlock):
+    with TaskLock(path, force=force_unlock), history.of_run(run_id()):  # every event from here on names this run
         state = read_json(path / "state.json")
         if state["status"] in {"done", "blocked"}:
             return state
@@ -2592,6 +2639,7 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
         def sync(**options):
             return _sync(root, cfg, path, state, **options)
 
+        call = None  # what the last call without an attempt record used, until an event says it
         try:
             _settle_attempts(path, state)  # no call starts while one of an earlier run may still be running
             _require_record(path, state)  # a task that had a record never runs as if it had none
@@ -2614,18 +2662,23 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                 if state["phase"] == "develop":
                     settings, executing = _step_settings(root, home, cfg, state, "developer")
                     record, _ = sync(developing=True)
+                    context, given, missed = _context(home, cfg, path, state, workspace, "developer")
                     window = _start_window(path, state, workspace, cfg, executing)  # Step 12: saved with the event below
-                    _event(state, "development_started", **_configured(settings), **window)
+                    _event(state, "development_started", **_called(state, "developer", settings, checked=manager is not None),
+                           **given, **window)
+                    if missed is not None:
+                        _event(state, "retrieval_failed", role="developer", message=missed)
                     _save(path, state)
-                    context = _context(home, cfg, path, state, workspace, "developer")
                     work = record.developer_brief()
                     # One call; and, for a task that opted in, one automatic continuation of it (Step 07).
                     reply, _, _ = _continued(adapter, path, state, "developer", workspace, run_dir, settings, executing,
                                              lambda text: _developer_prompt(path, state, workspace, context, work, text),
                                              developer_ready, live=live)
+                    call = getattr(reply, "measured", None)
                     atomic_text(path / "handoff.md", f"# Handoff — iteration {iteration}\n\n{reply.text[:30000]}\n")
                     state["handoff"] = str(path / "handoff.md")
-                    _event(state, "development_completed", agent=state["developer"])
+                    _event(state, "development_completed", agent=state["developer"], **({"call": call} if call else {}))
+                    call = None
                     state["phase"] = "test"
                     # The handoff proves nothing. What was verified on the files as they were is invalidated here.
                     record.developed()
@@ -2653,9 +2706,12 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                             _environment(manager, home, path, state, cfg, live=live, reviewer_only=True)
                         _keep_calls(state)  # Step 12: before the review step replaces the developer's in the record
                         settings, executing = _step_settings(root, home, cfg, state, "reviewer")
-                        _event(state, "review_started", **_configured(settings))
+                        context, given, missed = _context(home, cfg, path, state, workspace, "reviewer")
+                        _event(state, "review_started", **_called(state, "reviewer", settings, checked=manager is not None),
+                               **given)
+                        if missed is not None:
+                            _event(state, "retrieval_failed", role="reviewer", message=missed)
                         _save(path, state)
-                        context = _context(home, cfg, path, state, workspace, "reviewer")
                         registry = _findings(state, path)
 
                         def settled(answer, judged=record, at=iteration):
@@ -2675,6 +2731,7 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                             adapter, path, state, "reviewer", workspace, run_dir, settings, executing,
                             lambda text: _review_prompt(path, state, workspace, context, asked, text),
                             reviewer_ready, accept=settled, live=live)
+                        call = getattr(reply, "measured", None)
                         current = _check_test_context(state, cfg, workspace)
                         # Each issue is recorded as a finding, or linked to one of an earlier review by a fixed rule.
                         review = registry.settle(review, record) if registry is not None else findings.unlinked(review)
@@ -2688,7 +2745,8 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
                         _keep_findings(state, registry)
                         _event(state, "review_completed", verdict=review["verdict"],
                                **({"reported": review["reported_verdict"]} if review.get("reported_verdict") else {}),
-                               **_reviewed(review, entry, recorded))
+                               **_reviewed(review, entry, recorded), **({"call": call} if call else {}))
+                        call = None
                     changed = bool(changes(workspace))
                     if review["verdict"] == "APPROVED" and _tests_green(state) and (changed or cfg["workflow"]["allow_no_changes"]):
                         waiting = []  # the findings this approval made wait for a verification: none is resolved by it
@@ -2741,7 +2799,9 @@ def run_task(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fal
             state["status"] = "paused"
             state["last_error"] = _failure(exc, state, failed_at)
             held = isinstance(exc, (ValidationPending, CompletionRefused)) and isinstance(state.get("gate"), dict)
+            call = getattr(exc, "measured", None) or call  # a call that failed, or whose step never completed
             _event(state, "task_paused", reason=state["last_error"]["kind"],
+                   **({"call": call} if call else {}),
                    **({"gate": gate.brief_of(state["gate"])} if held else {}),
                    **({"budget": state["last_error"]["budget"]} if "budget" in state["last_error"] else {}),
                    **({"adaptive": state["last_error"]["adaptive"]} if "adaptive" in state["last_error"] else {}),
@@ -2911,7 +2971,7 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
     if not workspace.is_dir():
         raise RuntimeError(f"Missing worktree: {workspace}")
     manager, live, adapter = _callers(cfg, adapter, environment)
-    with TaskLock(path, force=force_unlock):
+    with TaskLock(path, force=force_unlock), history.of_run(run_id()):
         state = read_json(path / "state.json")
         error = state.get("last_error")
         if not (state.get("status") == "paused" and state.get("phase") == "test" and isinstance(error, dict)
@@ -2922,6 +2982,8 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
                  "started_at": now()}
         state["test_draft"] = draft
         first = None  # the number this request's attempt gets, once it is recorded as one
+        asked = {}    # who was asked and with what, for the event that ends the request
+        call = None   # what a call without an attempt record used
         try:
             _settle_attempts(path, state)  # no call starts while one of the task may still be running
             _require_record(path, state)  # a task that had a record is never asked as if it had none
@@ -2936,12 +2998,18 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
                     raise AgentFailure("This task is governed by Adaptive Execution, and its record has no developer "
                                        "step of this iteration to charge a request for tests to. Nothing was started.",
                                        "configuration", provider=provider)
-            _event(state, "test_draft_started", **_configured(settings), **({"run": run_id()} if run_id() else {}))
+            _event(state, "test_draft_started", **_called(state, "developer", settings, checked=False),
+                   **({"run": run_id()} if run_id() else {}))
             _save(path, state)
             if manager is not None:  # before the agent, as before any provider call
                 _environment(manager, home, path, state, cfg, live=live)
             before = _changed_files(workspace)
-            context = _context(home, cfg, path, state, workspace, "developer")
+            context, given, missed = _context(home, cfg, path, state, workspace, "developer")
+            # The check follows the event that starts the request, so the CLI's version is said by the one that ends it.
+            version = _called(state, "developer", settings, checked=manager is not None).get("cli_version")
+            asked = {**({"cli_version": version} if version else {}), **given}
+            if missed is not None:
+                _event(state, "retrieval_failed", role="developer", message=missed)
             prompt = _draft_prompt(path, state, workspace, context)
             if record is not None:
                 # Its folder is a new `test-draft-KK`, named in its attempt before anything is created or started.
@@ -2953,7 +3021,13 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
                 # Its own folder: the transcripts of the development step of this iteration stay as they were.
                 run_dir = _draft_folder(path, state["iteration"])
                 draft["transcripts"] = f"{run_dir.parent.name}/{run_dir.name}"
-                reply = _invoke(adapter, path, state, "developer", prompt, workspace, run_dir, settings, step=DRAFT_STEP)
+                seen = providers.Observation(watch=False) if getattr(adapter, "metered", False) else None
+                began = time.monotonic()
+                try:
+                    reply = _invoke(adapter, path, state, "developer", prompt, workspace, run_dir, settings,
+                                    step=DRAFT_STEP, observation=seen)
+                finally:
+                    call = _measured("developer", seen, began)
             atomic_text(run_dir / "test-draft.md", f"# Tests written on request — iteration {state['iteration']}\n\n"
                                                    f"{reply.text[:30000]}\n")
             after = _changed_files(workspace)
@@ -2964,7 +3038,9 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
             draft.update(status="completed", finished_at=now(), commands=proposal["commands"], files=written,
                          more_files=len(touched) - len(written),
                          notes=proposal["notes"], answer_readable=proposal["found"], dropped=proposal["dropped"])
-            _event(state, "test_draft_completed", commands=len(proposal["commands"]), files=len(written))
+            _event(state, "test_draft_completed", commands=len(proposal["commands"]), files=len(written), **asked,
+                   **({"call": call} if call else {}))
+            asked, call = {}, None
             # The files changed: what was verified on them as they were stops counting.
             _sync(root, cfg, path, state, current=fingerprint(workspace))
         except (AgentFailure, KeyboardInterrupt, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
@@ -2975,7 +3051,8 @@ def draft_tests(home: Path, task_id: str, *, adapter=None, force_unlock: bool = 
             last = _attempt_of_draft(state)
             if last is not None and first is not None and last.number >= first and "transcripts" not in draft:
                 draft["transcripts"] = _folder_of(last)  # the folder its attempt names, made or not
-            _event(state, "test_draft_failed", kind=kind, **({"stop": exc.brief()} if isinstance(exc, Stopped) else {}))
+            _event(state, "test_draft_failed", kind=kind, **asked, **({"call": call} if call else {}),
+                   **({"stop": exc.brief()} if isinstance(exc, Stopped) else {}))
         state["test_draft"] = draft
         state["last_error"] = error  # still waiting for the same consent
         _save(path, state)

@@ -35,7 +35,8 @@ recorded (since November 8, 2026):
 - **Usage, observed and charged.** Claude's turns are the model's responses in
   its activity (one response that starts several tools is one turn), or, with
   live activity off, the number in its final result, which can be higher.
-  Codex's tokens come from its completed turns. A value the CLI did not
+  Codex's tokens come from its completed turns, Claude's from its final
+  result. A value the CLI did not
   report stays unknown and is charged as the most the call was allowed. The
   step and task budgets of the profile are charged, once per call, and are
   never reset by a failure or a Resume. **Unless the task opted in to
@@ -322,8 +323,9 @@ Precedence of the limits of one call:
   profile replaces.
 - A profile never raises a value that is set or configured: it can only cap
   one. Each value replaced or capped is listed in the resolution's `notes`.
-- Codex has no Claude turns: its calls are limited by calls and seconds,
-  and its tokens are only observed. Usage a CLI did not report stays
+- Codex has no Claude turns: its calls are limited by calls and seconds.
+  Tokens and the cost Claude Code estimates are only observed, for both
+  providers. Usage a CLI did not report stays
   unknown and is charged as the most the call was allowed.
 
 ---

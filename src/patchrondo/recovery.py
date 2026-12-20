@@ -361,9 +361,15 @@ def supervise(home: Path, task_id: str, *, adapter=None, force_unlock: bool = Fa
     Its default `sleep` ends at once when the run is asked to stop from the
     dashboard (`process.stop_sleep`, Step 15B.2); without a stop it is `time.sleep`.
     """
+    # One run for the history, whatever it waits for: each retry's events carry the ID the first ones carried.
+    with history.of_run(process.run_id()):
+        return _supervise(home, task_id, adapter=adapter, force_unlock=force_unlock, auto_resume=auto_resume, clock=clock,
+                          sleep=sleep, notify=notify or (lambda message: None), agents_root=agents_root)
+
+
+def _supervise(home: Path, task_id: str, *, adapter, force_unlock, auto_resume, clock, sleep, notify, agents_root) -> dict:
     from .core import run_task, task_config, task_dir
 
-    notify = notify or (lambda message: None)
     cfg = task_config(home, task_id)
     if not active(cfg, auto_resume):
         return run_task(home, task_id, adapter=adapter, force_unlock=force_unlock,

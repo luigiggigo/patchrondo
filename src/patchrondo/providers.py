@@ -33,6 +33,8 @@ class AgentFailure(RuntimeError):
 class AgentReply:
     text: str
     provider: str
+    # What the CLI reported about a call that has no attempt record of its own (`core._attempt`); None otherwise.
+    measured: dict | None = None
 
 
 # Checked in this order; the first match decides. Authentication comes first: waiting
@@ -298,24 +300,88 @@ def _claude_turns(final, counted: int | None = None, limit: int = 0) -> int | No
     return max(counted, limit) if _claude_subtype(final) == CLAUDE_TURN_LIMIT else counted
 
 
+# The tokens of a call by kind, as Claude's result names them. The field names and that each counts tokens of its own
+# (a cached token is not in `input_tokens`) are those of the result lines of 2.1.295 saved on November 26, 2026.
+CLAUDE_USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+COST_BASIS = "cli_estimate"  # `total_cost_usd`: what the CLI computes from the price table it was built with
+COST_LIMIT = 1_000_000
+
+
+def _claude_object(final) -> dict:
+    """Claude's final result, given the parsed object of a stream or the text of a single-result output; {} otherwise."""
+    if isinstance(final, str):
+        try:
+            final = json.loads(final)
+        except json.JSONDecodeError:
+            return {}
+    return final if isinstance(final, dict) else {}
+
+
+def _claude_usage(final) -> dict | None:
+    """The tokens of one Claude call by kind, from the `usage` of its final result; None when not certain.
+
+    `usage` covers the call's own conversation, delegated runs excluded, and
+    success and error results both carry it
+    (https://code.claude.com/docs/en/agent-sdk/cost-tracking, read December
+    20, 2026). The same page says that the final result of a session that
+    crashed may carry its figures zeroed: a call that used no token at all is
+    therefore not believed, and its usage stays unknown.
+    """
+    usage = _claude_object(final).get("usage")
+    values = {name: usage.get(name) for name in CLAUDE_USAGE} if isinstance(usage, dict) else {}
+    if not values or any(type(value) is not int or value < 0 for value in values.values()) or not any(values.values()):
+        return None
+    return values
+
+
+def _claude_cost(final) -> float | None:
+    """What the CLI estimates the call cost, in US dollars; None when it does not say, or says zero.
+
+    "Client-side estimates, not authoritative billing data" (the page above):
+    never a bill, and nothing a plan with a login is charged. A zero is what
+    a crashed session leaves, so it is never taken for a call that was free.
+    """
+    cost = _claude_object(final).get("total_cost_usd")
+    if type(cost) not in (int, float) or not math.isfinite(cost) or not 0 < cost <= COST_LIMIT:
+        return None
+    return round(float(cost), 6)
+
+
 class Observation:
-    """What one call showed PatchRondo, for the record of its attempt (`core._attempt`). It decides nothing.
+    """What one call showed PatchRondo, for the record of its attempt or of its step (`core._attempt`). It decides nothing.
 
     `launch` follows the process (`process.Launch`); `turns` is what Claude's
     call used of its turn limit (`_claude_turns`: the API responses its stream
-    named, or the `num_turns` of its final result) and `tokens` the input and
-    output tokens of Codex's completed turns, each None when the CLI did not
-    report it. Neither is read from what the agent wrote.
+    named, or the `num_turns` of its final result) and `tokens` the tokens the
+    CLI reported: the sum of `usage`, by kind, for Claude (cached input is
+    counted apart by its CLI and is in the sum) and the input and output of
+    Codex's completed turns. `model` is the one the CLI said it started with
+    and `cost` its own estimate (`COST_BASIS`). Each is None when the CLI did
+    not report it, and none is read from what the agent wrote.
+
+    With `watch` false it only measures: there is no `launch`, and the CLI is
+    started as it is without an observation. `called` says whether the CLI
+    was asked to start.
     """
 
-    def __init__(self, on_start=None, *, on_launch=None, on_end=None, capture: bool = False):
-        self.launch = Launch(on_start, on_launch=on_launch, on_end=on_end)
+    def __init__(self, on_start=None, *, on_launch=None, on_end=None, capture: bool = False, watch: bool = True):
+        self.launch = Launch(on_start, on_launch=on_launch, on_end=on_end) if watch else None
+        self.called = False
         self.turns: int | None = None
         self.tokens: int | None = None
+        self.usage: dict | None = None
+        self.model: str | None = None
+        self.cost: float | None = None
         # Step 10: the session the call reported (`sessions.captured`), read only when `capture` asks for it: from the
         # typed fields of the CLI's own structured output, never from what the agent wrote.
         self.capture = capture
         self.session: sessions.Captured | None = None
+
+    def details(self) -> dict:
+        """The model, the tokens by kind and the estimate, for an event: what the CLI did not report is left out, never 0."""
+        return {**({"effective_model": self.model} if self.model is not None else {}),
+                **({"usage": self.usage} if self.usage is not None else {}),
+                **({"cost_usd": self.cost, "cost_basis": COST_BASIS} if self.cost is not None else {})}
 
 
 def supervision() -> bool:
@@ -513,14 +579,18 @@ class OfficialCLI:
             atomic_text(run_dir / f"{role}.command.txt", agents.preview(shown)["line"] + "\n")
         stream = streams.open_stream(provider, role, workspace, emit, agents.granted_tools(provider, role, settings)) \
             if live else None
+        if observation is not None:
+            observation.called = True
         try:
             result = execute(argv, workspace, stdin=prompt, timeout=timeout,
                              pid_file=run_dir / f"{role}.active-process.json",
                              **({"on_stdout": stream.feed, "cancel": stream.capability_violation}
                                 if stream is not None else {}),
                              **({"launch": observation.launch, **({"supervise": True} if supervision() else {})}
-                                if observation is not None else {}))
+                                if observation is not None and observation.launch is not None else {}))
         except FileNotFoundError as exc:
+            if observation is not None:
+                observation.called = False  # there is no such program: nothing was started
             raise AgentFailure(f"CLI not found: {argv[0]}. Install the official CLI and authenticate it.",
                                "configuration", provider=provider) from exc
         finally:
@@ -536,11 +606,17 @@ class OfficialCLI:
                                provider=provider)
         if observation is not None:
             # Usage as the CLI reported it in its own final result or completed turns; unknown otherwise, never 0.
+            observation.model = stream.model if stream is not None else None
             if provider == "claude":
+                final = stream.result if stream is not None else result.stdout
                 observation.turns = _claude_turns(stream.result, stream.turns, turns) if stream is not None \
                     else _claude_turns(result.stdout)
+                observation.usage = _claude_usage(final)
+                observation.tokens = None if observation.usage is None else sum(observation.usage.values())
+                # The result of a resumed session counts what its earlier calls cost too: it is not this call's.
+                observation.cost = _claude_cost(final) if resume is None else None
             elif stream is not None:
-                observation.tokens = stream.tokens
+                observation.tokens, observation.usage = stream.tokens, stream.usage
             if observation.capture:
                 observation.session = sessions.captured(stream.sessions if stream is not None
                                                         else sessions.from_output(provider, result.stdout))

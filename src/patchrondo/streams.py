@@ -37,6 +37,7 @@ import re
 import threading
 
 from .activity import clip, redact
+from .agents import MODEL
 from .process import LineReader
 from .sessions import SEEN_LIMIT, mask
 
@@ -125,6 +126,7 @@ class Stream:
         # Step 10: every session value the CLI's own typed lines reported, in order (`sessions.captured` judges them).
         # Never shown, never journaled; the transcript masks them.
         self.sessions: list = []
+        self.model: str | None = None   # the model the CLI said it started with; None when it did not say
         self.fed = self.closed = False
         self._last_error = None
 
@@ -319,6 +321,7 @@ class ClaudeStream(Stream):
             self.recognized += 1
             self._session(obj, "session_id")  # the init line of the Claude Code headless documentation
             model = obj.get("model") if isinstance(obj.get("model"), str) else None
+            self.model = model if model is not None and MODEL.fullmatch(model) else None
             self.emit("status", status="session", model=model)
             tools = [tool for tool in obj.get("tools") or [] if isinstance(tool, str)][:60]
             return {"type": "system", "subtype": "init", "model": model, "tools": tools}
@@ -406,6 +409,8 @@ class CodexStream(Stream):
         super().__init__(role, workspace, emit, granted)
         self.token_turns = 0          # `turn.completed` lines seen
         self.token_total = 0          # their input and output tokens
+        self.token_cached = 0         # the part of the input read from a cache; None once a turn did not say
+        self.token_output = 0         # the output part of them
         self.token_unreadable = False  # one of them did not report both as whole numbers
 
     @property
@@ -417,6 +422,14 @@ class CodexStream(Stream):
         nothing about the work.
         """
         return None if self.token_unreadable or not self.token_turns else self.token_total
+
+    @property
+    def usage(self) -> dict | None:
+        """The same tokens by kind, or None. `cached_input_tokens` is a part of `input_tokens`, not an addition to it."""
+        if self.tokens is None:
+            return None
+        return {"input_tokens": self.token_total - self.token_output, "output_tokens": self.token_output,
+                **({"cached_input_tokens": self.token_cached} if self.token_cached is not None else {})}
 
     def handle(self, obj: dict):
         kind = obj.get("type")
@@ -441,6 +454,10 @@ class CodexStream(Stream):
                 self.token_unreadable = True
             else:
                 self.token_total += sum(used)
+                self.token_output += used[1]
+                cached = _number(usage.get("cached_input_tokens"))
+                self.token_cached = None if self.token_cached is None or cached is None or not 0 <= cached <= used[0] \
+                    else self.token_cached + cached
             self.emit("status", status="turn_completed", input_tokens=used[0], output_tokens=used[1])
             return True
         if kind == "turn.failed":

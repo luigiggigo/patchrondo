@@ -42,6 +42,7 @@ the page and the export that show them, of the separate 0.35 proposal.
 | `bundle.py` | Evidence bundles: a portable ZIP of what was recorded about one task (summary or detailed), read from one coherent view of the state and the ledger; and the check of such a file without extracting it |
 | `findings.py` | The findings of a task's reviews: an ID for each problem that it keeps across iterations, links by fixed rules only, and its history; it decides nothing |
 | `history.py` | The workflow history of a task: versioned events with an ID each, saved with the checkpoints, naming ledger records, findings and criteria; integrity checks may refuse recovery based on these events |
+| `trajectory.py` | Read-only view of the runs of a task, from its history: steps, calls, what each reported, and what does not hold together. The engine never reads it |
 | `gate.py` | Completion decision based on current evidence and protections |
 | `execution.py`, `runfiles.py` | Attempt lifecycle, budgets and safe transcript paths |
 | `adaptive.py`, `progress.py` | Progress observations, decisions and consistency checks |

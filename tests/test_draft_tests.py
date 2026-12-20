@@ -79,7 +79,11 @@ class EngineTests(Case):
         self.assertEqual([name for name in self.events(path) if name.startswith("test_draft")], ["test_draft_started", "test_draft_completed"])
         completed = next(entry for entry in state["history"] if entry["event"] == "test_draft_completed")
         self.assertEqual({key: completed[key] for key in ("commands", "files")}, {"commands": 1, "files": 1})
-        self.assertNotIn("feature.txt", json.dumps(completed))  # counts only: no agent text, no file names
+        # Counts only, no agent text and no file it names. `retrieved` is PatchRondo's own: the excerpts the agent was given.
+        completed = dict(completed)
+        given = completed.pop("retrieved")
+        self.assertTrue(all(entry.keys() == {"path", "lines", "digest"} for entry in given), given)
+        self.assertNotIn("feature.txt", json.dumps(completed))
         self.assertEqual(draft["transcripts"], "iteration-001/test-draft-01")
         self.assertIn("python -m unittest -v", (path / "runs" / "iteration-001" / "test-draft-01" / "test-draft.md").read_text(encoding="utf-8"))
         self.assertFalse((path / "runs" / "iteration-001" / "test-draft.md").exists())

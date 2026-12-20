@@ -58,6 +58,7 @@ repair_available      a repair exists that was not applied, or can be tried agai
 repair_applied        a repair was applied during this check
 requires_user_action  nothing more happens until the user acts
 checks                [{id, stage, label, status: passed|failed|skipped, detail}]
+                      cli.<provider> also has version, the line its CLI printed
 repairs               [{repair, at, outcome, changed: [{path, added, previous_sddl, …}], error}]
 signature, live       what a reuse depends on
 ```

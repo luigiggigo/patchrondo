@@ -2,6 +2,35 @@
 
 Start with the [provider assessment](provider-validation.md) and [known limitations](known-limitations.md). A simulated pass covers orchestration. A real-provider observation covers the tested configuration at that time. A CI run covers its own revision.
 
+## December 20, 2026 · Run ledger
+
+Phase 3, Steps 03 and 04: [what the history says of each run](../architecture/history.md#runs-and-what-their-calls-used).
+All agents were scripted. No model was asked, no login was sent and no quota
+was used.
+
+| Check | Platform | Result |
+| --- | --- | --- |
+| Whole test suite | WSL2, Python 3.12.3 | 1,712 tests: 1,671 passed, 41 skipped |
+| Whole test suite | Windows 11, Python 3.13.3 | 1,712 tests: 1,681 passed, 30 skipped, 1 failed (below) |
+| Reliability scenarios, 3 repetitions | WSL2 | 42 passed |
+| Reliability scenarios, 3 repetitions | Windows 11 | 30 passed, 12 skipped (they need POSIX signals) |
+| Coherence of the records at every checkpoint | WSL2 and Windows 11 | 9 passed on each |
+| Recovery with the real clock | WSL2 | 10 of 10 |
+| Removed safeguards noticed by the tests | WSL2 | 709 of 709 |
+| Dashboard in the browser | Windows 11 | 507 of 507 |
+| Filesystem sandbox of Codex CLI 0.161.0 | Windows 11, Python 3.13.3 and 3.11.3 | 6 passed on each |
+
+The failure was `test_the_task_ends_exactly_as_without_live_activity`. It
+compares the report of a task run with and without live activity. The new
+*Runs* section names the model the CLI reported, which only the stream gives.
+The comparison now leaves out the model and the tokens of that section and
+still covers everything else. The test files changed after that run were run
+again on Windows, with Python 3.13.3 and 3.11.3, and passed.
+
+The shape of Claude's usage and cost comes from result lines saved on November
+26, 2026 (claude 2.1.295) and from Anthropic's documentation. Their amounts in
+a real call made through these sources have not been observed.
+
 ## December 20, 2026 · Offered tools, development sandbox and turns
 
 Working sources on top of `29e12f3`. Windows 11 with claude 2.1.295 and

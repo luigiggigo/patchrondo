@@ -7,6 +7,10 @@ autonomy, verified memory and Strategy Recovery* (version 1.0, November 7,
 2026). It covers Steps 01 and 02 of that plan: what the source does today,
 what is missing, which contracts and storage to reuse, and the baseline.
 
+**Follow-up, December 20, 2026.** PR 1 of section 8 (Steps 03 and 04) is
+implemented after this audit. The sections below keep the state that was
+audited. [What changed since](#10-follow-up-run-ledger) is at the end.
+
 This document implements nothing. Run Ledger, Strategy Recovery, project
 memory and Evaluation Lab are names of the proposal. None exists in the
 source unless a row below says so with a reference. The code is the authority
@@ -243,3 +247,29 @@ it. It came after the two whole-suite runs, which is why they count 1,670 tests.
 
 This is a baseline of the orchestration. It holds no success rate, cost or
 time of real work: none can be measured before real calls are admitted.
+
+## 10. Follow-up: run ledger
+
+December 20, 2026. Steps 03 and 04, with the defaults proposed in sections 6
+and 7 for storage and telemetry: existing files, additive fields, unknown kept
+as unknown. Details are in
+[workflow history](../architecture/history.md#runs-and-what-their-calls-used).
+
+| Row of section 3.2 | Then | Now |
+| --- | --- | --- |
+| Identity of a run | `PARTIAL` | `PRESENT`: `run_id` on every event of a run, on each platform |
+| Provider, model and CLI version of a step | `PARTIAL` | `PRESENT` in the events that start a step and end a call. Codex does not report its default model |
+| Durations | `PRESENT` | The wait for a quota is reported apart from the calls |
+| Token usage | `PARTIAL` | `PRESENT` for both providers, by kind |
+| Cost | `ABSENT` | `PARTIAL`: Claude Code's own estimate, with its method. Codex reports none |
+| What retrieval returned | `ABSENT` | `PRESENT`: path, lines and digest of each excerpt |
+
+AT-26 is `PRESENT` with `test_what_is_not_reported_or_reported_as_zero_stays_unknown`
+and `test_the_cost_of_a_resumed_session_is_not_taken_for_the_calls`. AT-24 is
+still `ABSENT`: `tests/evaluation_cases.py` defines the cases of section 5, and
+the runner that compares two versions on them belongs to PR 3.
+
+Still open in section 3.2: events have no `correlation_id` or `causation_id`.
+IDs of attempts, findings and ledger records link them. The task of section 5
+with 8 iterations now saves a `state.json` of about 89 KB with retrieval off.
+Eight excerpts add up to 1 KB to the event that starts a step.

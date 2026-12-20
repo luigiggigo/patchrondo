@@ -127,7 +127,9 @@ class Manager:
                 confirmed = status["authenticated"] is True
                 detail = " · ".join(part for part in (status["version"], None if confirmed else "login not confirmed",
                                                       status["warning"]) if part)
-                checks.append(_check(f"cli.{name}", "agents", label, "passed" if confirmed else "skipped", detail))
+                # `version`: the line the CLI printed, apart from the words of `detail`, for the events of a step.
+                checks.append({**_check(f"cli.{name}", "agents", label, "passed" if confirmed else "skipped", detail),
+                               **({"version": status["version"]} if status["version"] else {})})
         return checks, problem
 
     def _project(self, worktree: Path) -> tuple[list[dict], dict | None, str | None]:

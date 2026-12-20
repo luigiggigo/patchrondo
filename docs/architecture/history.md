@@ -35,6 +35,7 @@ History cannot prove success. `adaptive.integrity` and `execution.record_lost` c
 | `at` | When it was recorded: UTC, PatchRondo's clock, to the second, as before |
 | `iteration` | The iteration of the task, as before |
 | `phase` | The phase the task was at when the event was recorded (`complete` for `task_completed`) |
+| `run_id` | Since December 20, 2026, only in an event a run recorded: the run, `R-` and 16 hexadecimal digits ([below](#runs-and-what-their-calls-used)) |
 | `truncated` | Only in an event a detail of which was cut: the path of each list or object cut (`finding_ids`, or `table.rows` inside a detail) and how many entries it had |
 
 `history.append` sets these from the state and the clock. A detail named
@@ -79,6 +80,82 @@ an event names still counts is the ledger's to say: after an invalidation
 the event names it as before, and after a restart the new ledger numbers its
 records apart (`E2-0001`), so an ID an event names never comes to mean
 another record.
+
+## Runs and what their calls used
+
+Added December 20, 2026 (Phase 3, Steps 03 and 04). The fields below are
+additions. `version` is still 1, no event was renamed, and no older event is
+given a field it did not have.
+
+**Run.** Every event a run records carries the same `run_id`
+(`history.of_run`): `run_task`, a request for tests, and a supervised run with
+every retry it waits for. What the user records between runs, such as a check
+or an authorization, carries none. The ID is kept in a context variable, so a
+request to the dashboard on another thread is never put in a run. On native
+Windows it is the ID of the stop channel too; the `run` of `run_started`
+keeps its own meaning there, and the `run` of `tests_started` is still the ID
+of the verification runner.
+
+**Who was called.** `development_started`, `review_started` and
+`test_draft_started` name the step's `provider` beside its configured `model`
+and `effort`.
+
+| Detail | What it holds | When it is missing |
+|---|---|---|
+| `cli_version` | The version the CLI printed at this run's last environment check. A request for tests has it in the event that ends it, because the check follows the one that starts it | No check was made, providers are simulated, or the CLI printed another form. It is never taken from an earlier run |
+| `retrieved` | The excerpts of the project put in the prompt: `path`, `lines` and the first 12 digits of the SHA-256 of their text. Never the text. An empty list when nothing matched | Retrieval is off, or failed: `retrieval_failed` then follows |
+
+**What a call used.** A recorded call says it in `attempt_ended`. A call of a
+task without an execution record says it in `call`, inside the event that ends
+its step: `development_completed`, `review_completed`, `test_draft_completed`,
+`test_draft_failed`, or `task_paused` when the call failed or its step never
+completed. `call` is absent when the CLI was not found or was never asked to
+start.
+
+| Detail | Claude Code | Codex |
+|---|---|---|
+| `effective_model` | The model of the first line of its stream | Not in its stream |
+| `usage` | `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` of its final result | `input_tokens`, `output_tokens` and, when every turn reports it, `cached_input_tokens`, which is part of the input |
+| `tokens` | The sum of the four | Input and output |
+| `cost_usd`, with `cost_basis: "cli_estimate"` | `total_cost_usd` of its final result | Not reported |
+| `elapsed_seconds` | PatchRondo's clock | PatchRondo's clock |
+
+A value is recorded only when the CLI reported it in full. Otherwise it is
+absent, or null where the field existed before. Four rules keep an unknown
+amount from being read as none:
+
+- A usage in which every kind is zero, and a cost of zero, are not believed.
+  The final result of a session that crashed can carry both
+  ([Anthropic's documentation](https://code.claude.com/docs/en/agent-sdk/cost-tracking),
+  read December 20, 2026).
+- The cost of a resumed session is not recorded. It includes the session's
+  earlier calls.
+- `cost_usd` is computed by the CLI from its own price table. It is an
+  estimate, not a bill, and a plan with a login is not charged by it.
+- `usage` does not include agents the call delegated to. The commands of
+  PatchRondo [do not offer delegation](providers.md).
+
+These numbers are observations. They change no budget, admission or verdict.
+
+**Reading a run back.** `trajectory.view` turns the history into runs, steps
+and calls, and is the source of the *Runs* section of `report.md`. It reads
+the state and nothing else, and the engine does not import it. Each total has
+a `value`, the number of calls that reported it (`known`), that did not
+(`unknown`) and that it does not apply to (`not_applicable`: a Codex call has
+no turns). The `value` is null when no call reported it, and a lower bound
+while `unknown` is not zero. Time spent waiting for a quota (`waits`) is kept
+apart from the time of the calls. A history without `run_id` is split at each
+`run_started`, and the run says that it was placed by order.
+
+`problems` lists what does not hold together: an entry that is not an event,
+an event of another task or of a newer version, an ID given twice (counted
+once), IDs out of order, a call without a step or without a start, a run
+without an end. Nothing is repaired.
+
+`tests/evaluation_cases.py` holds the first evaluation cases: tasks with
+scripted agents whose outcome, calls, findings and stagnation count are known.
+`tests/test_trajectory.py` runs them and checks that the saved history alone
+gives the same account.
 
 ## IDs, checkpoints and Resume
 
@@ -157,6 +234,10 @@ operations of the user go on.
   the state, and nothing notices it.
 - `at` has a resolution of one second; the order of the list is the order of
   the events.
+- A call lost with its run has no usage on record. The run is shown without
+  an end and its call with unknown amounts.
+- An excerpt is identified by its digest, not kept. If the file changed since,
+  its text can be read again only from a version that Git still has.
 - A list in an event stops at 100 entries. A review of 120 problems lists
   100 of them in `finding_ids` and `new_findings`, with `"truncated":
   {"finding_ids": 120, "new_findings": 120}`; the ledger's `review` record

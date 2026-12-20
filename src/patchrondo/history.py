@@ -11,11 +11,12 @@ task paused. Since October 17, 2026 every event written carries:
     at          when it was recorded, in UTC
     iteration   the iteration of the task, as before
     phase       the phase the task was at when it was recorded
+    run_id      only for an event a run recorded (since December 20, 2026): the run, `R-` and 16 hex digits
     truncated   only when a detail was cut: the path of each list or object cut, with its whole length
 
-and the details of its kind. `append` sets these fields from the state and
-from PatchRondo's clock; a detail can never set one, and nothing an agent
-wrote sets any. Details are references and small summaries: the IDs of
+and the details of its kind. `append` sets these fields from the state,
+from PatchRondo's clock and from the run under way (`of_run`); a detail can
+never set one, and nothing an agent wrote sets any. Details are references and small summaries: the IDs of
 ledger records (`E-0008`), of findings (`RF-001`) and of criteria
 (`AC-01`), counts and fixed words of the backend. Text is bounded and passed
 through `redact`, and what JSON cannot hold is written as bounded text. A
@@ -32,6 +33,15 @@ an event the process never saved was never seen, and the next event gets
 its number again. A new number is past every ID of the history and past its
 length.
 
+A run is one process working on the task, the retries it planned and waited
+for included. Every event it records carries its `run_id`, so that the events
+of one run are told from those of the next and from what the user did between
+them (a check recorded, an operation authorized), which carry none. The ID
+names a run and grants nothing: the stop channel of a run on native Windows
+(`control.py`) is advertised apart, in `run` of the event that starts it.
+Attempts, ledger records and findings keep the IDs they had; an event names
+the one it is about. `trajectory.py` reads the runs back from these fields.
+
 Events written before had `at`, `event`, `iteration` and their details only.
 They are read as they are and never rewritten; the first new event of such a
 task is numbered past them.
@@ -46,19 +56,42 @@ the history to decide.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import re
+import secrets
 
 from .activity import clip, redact
-from .storage import now
+from .storage import RUN_ID, now
 
 VERSION = 1
 EVENT_ID = re.compile(r"WE-(\d{4,})")
-RESERVED = ("version", "id", "task_id", "event", "at", "iteration", "phase", "truncated")
+RESERVED = ("version", "id", "task_id", "event", "at", "iteration", "phase", "run_id", "truncated")
 TEXT_LIMIT = 600  # characters of a text detail
 LIST_LIMIT = 100  # entries of a list, keys of an object, paths named in `truncated`
 KEY_LIMIT = 60    # characters of a key
 DEPTH = 3         # lists and objects inside a detail
+
+# The run this thread is working for. A thread of its own, such as a request to the dashboard, has none.
+_RUN: ContextVar[str | None] = ContextVar("patchrondo_run", default=None)
+
+
+@contextmanager
+def of_run(run_id: str | None = None):
+    """Give the events appended inside the run they belong to: `run_id`, or a new ID. A run inside a run is the same one."""
+    if _RUN.get() is not None:
+        yield _RUN.get()
+        return
+    if run_id is None:
+        run_id = f"R-{secrets.token_hex(8)}"
+    elif not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+        raise ValueError("Invalid run ID")
+    token = _RUN.set(run_id)
+    try:
+        yield run_id
+    finally:
+        _RUN.reset(token)
 
 
 def _number(entry) -> int:
@@ -114,6 +147,7 @@ def append(state: dict, name: str, **details) -> dict:
     task, cut = state.get("id"), {}
     entry = {"version": VERSION, "id": f"WE-{number:04d}", "task_id": task if isinstance(task, str) else None,
              "event": str(name), "at": now(), "iteration": state["iteration"], "phase": state.get("phase"),
+             **({"run_id": _RUN.get()} if _RUN.get() is not None else {}),
              **{key: _bounded(value, cut, key) for key, value in details.items()}}
     if cut:
         entry["truncated"] = cut  # a list cut short is never taken for the whole of it

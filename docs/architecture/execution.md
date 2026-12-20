@@ -144,7 +144,10 @@ Each call of a recorded step goes through `core._attempt`, in this order:
    seconds measured, the fingerprint after, and the usage the CLI reported
    (`Usage.reported`: Claude's turns, Codex's tokens of
    `turn.completed`; unknown otherwise, charged as the most allowed). Since
-   December 20, 2026 Claude's turns are the distinct `message.id` of its
+   December 20, 2026 Claude's tokens are read too, from its final result, and
+   the event names the model, the tokens by kind and the CLI's cost estimate
+   ([history](history.md#runs-and-what-their-calls-used)). Tokens are never a
+   limit. Since the same day Claude's turns are the distinct `message.id` of its
    `assistant` lines (`ClaudeStream.turns`), one per response of the API, as
    `--max-turns` counts them; `num_turns` counted transcript entries. A
    result `error_max_turns` is charged at least the limit. `num_turns` is

@@ -47,12 +47,16 @@ blocked.** Measurement work can proceed with scripted providers.
 
 Steps 01 and 02 were completed on December 20, 2026: an audit of the source,
 a gap matrix and a storage decision, in the [Phase 3 audit](phase3/audit.md).
-They change no behavior. The remaining steps are not implemented. Strategy
-Recovery, project memory and an evaluation runner do not exist in the source.
+They change no behavior. Steps 03 and 04, the run ledger, followed the same
+day: [what the events hold](architecture/history.md#runs-and-what-their-calls-used)
+and the first evaluation cases. They use scripted agents, so the usage and cost
+of a real call have not been observed through them. The remaining steps are not
+implemented. Strategy Recovery, project memory and an evaluation runner do not
+exist in the source.
 
 | Increment | Scope | Needs a real provider |
 |---|---|---|
-| 1 — Run ledger | Provider, effective model, CLI version, run identity and retrieval references in the existing events | No |
+| 1 — Run ledger (implemented) | Provider, effective model, CLI version, run identity, usage, estimated cost and retrieval references in the existing events; a read-only view of each run | No |
 | 2 — Diagnosis | One mapping from the existing failure vocabularies to blocker classes; a stagnation ruling recorded without acting for tasks that did not opt in | No |
 | 3 — Evaluation Lab | Compare a baseline and candidate on the same fixtures and budgets | Only for agentic cases |
 | 4 — Strategy Recovery | Catalog, signature, selection and switch limit, off by default | To measure its value |

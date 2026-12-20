@@ -50,6 +50,26 @@ authorized call.
   `codex` to ask their version and login. The last check of a resume command
   had no test of its own since `18c7585`.
 
+December 20, 2026 — Phase 3, Steps 03 and 04: [the history tells each run
+whole](docs/architecture/history.md#runs-and-what-their-calls-used). Checked
+with scripted agents only.
+
+- Every event of a run carries a `run_id`, on each platform, and the retries a
+  run waits for keep it. What you record between runs carries none.
+- A step names its provider, the version its CLI printed at this run's check,
+  and the excerpts of the project its agent was given, by path, lines and
+  digest.
+- Claude's tokens are read from its final result, as Codex's already were from
+  its turns. The end of a call also names the model Claude started with and
+  the cost its CLI estimates. Tasks without an execution record get the same
+  in the event that ends the step. No budget or decision uses them.
+- What a CLI does not report stays unknown. A cost or a usage of zero is not
+  believed, and the cost of a resumed session is left out because it includes
+  earlier calls.
+- `report.md` has a *Runs* section, and the timeline shows the same details.
+- Retrieval now runs before a step is recorded as started, not after.
+- Older histories are read as they are. No event was renamed or rewritten.
+
 December 20, 2026 — Phase 3, Steps 01 and 02: an [audit of the
 source](docs/phase3/audit.md) with a gap matrix, a storage decision and the
 coverage of the acceptance cases. Documentation only: no behavior changes, and

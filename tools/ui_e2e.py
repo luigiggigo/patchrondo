@@ -1839,12 +1839,23 @@ def scenario_criteria(env: Env) -> None:
     # A list an event was saved with only in part, and an entry that is not an event: neither is shown as more than it is.
     saved = read_json(path / "state.json")
     history.append(saved, "tests_completed", statuses=["passed"] * 150)  # 100 statuses kept, and `truncated` says 150
+    # What a step started with and what its call used, as reported: a cost nobody reported is not shown, never as zero.
+    history.append(saved, "development_started", provider="claude", cli_version="2.1.295",
+                   retrieved=[{"path": "a.py", "lines": "1-9", "digest": "0" * 12}] * 2)
+    history.append(saved, "development_completed", agent="claude", call={
+        "role": "developer", "turns": 3, "tokens": 1160, "effective_model": "a-model", "cost_usd": 0.02, "cost_basis": "cli_estimate"})
+    history.append(saved, "review_completed", verdict="APPROVED", call={"role": "reviewer", "tokens": 15, "cost_usd": 0})
     saved["history"].append("not an event")
     save_json(path / "state.json", saved)
     page.click(text="Timeline", selector="[role=tab]")
     env.expect("an event saved in part never reads as passed tests, and says how long its list was",
                "qa('.timeline .event').some((e) => e.innerText.includes('Tests completed') && e.innerText.includes('statuses (150 in all)'))"
                " && q('.history-odd').innerText.includes('1 entry of the saved history is not an event')", 10)
+    env.expect("the timeline says what a step started with and what its call used",
+               "qa('.timeline .event').some((e) => e.innerText.includes('CLI 2.1.295 · 2 excerpts of the project given'))"
+               " && qa('.timeline .event').some((e) => e.innerText.includes('a-model · 3 turns · 1,160 tokens · about $0.0200, estimated by the CLI'))", 10)
+    env.check("a cost that was not reported is not shown as zero",
+              page.js("qa('.timeline .event').some((e) => e.innerText.includes('15 tokens')) && !q('.timeline').innerText.includes('$0.0000')"))
 
     # A task from before criteria were tracked: nothing is claimed about it.
     status, old = env.api("POST", f"/api/projects/{project['id']}/tasks", {"title": "Older task", "description": "d", "developer": "claude",

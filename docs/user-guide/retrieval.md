@@ -25,6 +25,9 @@ the changed file names. No model, network service or extra dependency is used.
 - **Scope:** only Git-tracked and untracked, non-ignored text files up to 512 KB.
   `.env` files, keys, certificates, logs, lock files, minified assets and binaries
   are skipped. Retrieved text is still repository content: treat it as untrusted.
+- **Recorded:** the event that starts a step names each excerpt given to the
+  agent by path, lines and a digest of its text, not the text itself. The
+  *Runs* section of `report.md` counts them.
 - **Non-authoritative:** excerpts are hints that may be incomplete; `task.md`,
   `state.json` and test results remain authoritative. A retrieval failure is
   recorded as a `retrieval_failed` event and the prompt is sent without context.

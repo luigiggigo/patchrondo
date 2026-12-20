@@ -2,7 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import subprocess
-from . import execreport
+from . import execreport, trajectory
 from .acceptance import Acceptance
 from .activity import clip, redact
 from .gitops import changes, stat
@@ -95,6 +95,7 @@ def render_report(state: dict) -> str:
     rows += _gate_rows(state.get("gate"))
     rows += _agent_rows(state.get("agent_runs"))
     rows += _execution_rows(state)
+    rows += _run_rows(state)
     rows += _environment_rows(state.get("environment"))
     rows += _recovery_rows(state.get("recovery"))
     rows += ["", "## How to apply the changes", "",
@@ -120,6 +121,14 @@ def _execution_rows(state: dict) -> list[str]:
     except Exception as exc:  # noqa: BLE001 - the report describes; it must not fail the checkpoint that writes it
         return ["", "## Execution", "", f"The execution report could not be built ({type(exc).__name__}); the records are "
                 "kept in state.json as they are."]
+
+
+def _run_rows(state: dict) -> list[str]:
+    """The Runs section, from the history (`trajectory.rows`); like the Execution section, it never stops the checkpoint."""
+    try:
+        return trajectory.rows(state)
+    except Exception as exc:  # noqa: BLE001 - the report describes; it must not fail the checkpoint that writes it
+        return ["", "## Runs", "", f"The runs could not be read back ({type(exc).__name__}); the history is below."]
 
 
 def _event_row(evt) -> str:
