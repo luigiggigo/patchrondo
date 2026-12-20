@@ -9,6 +9,7 @@ dist/
 # Local state, credentials and model transcripts
 /AGENTS.md
 /agents.md
+/.agent-governance/
 .patchrondo/
 .codex/
 .claude/
