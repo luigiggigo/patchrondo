@@ -38,9 +38,13 @@ secret scanner or a substitute for reviewing the Git diff.
 
 Changes to provider arguments, sandbox modes or reply extraction cannot be
 confirmed by simulated providers. `python tools/provider_e2e.py` reports CLI
-versions and login without model calls; with `--authorize-provider-calls` it
-runs both pairings against your own accounts and uses plan quota. Run it only
-by choice, and report the platform and CLI versions it prints with the result.
+versions and login without model calls. **Real model calls are blocked**
+pending [provider isolation](docs/STATUS.md). A successful login check
+does not qualify a CLI. After admission, `--authorize-provider-calls` consents
+to quota use. Reaching the reviewer also requires `--run-fixture-tests`,
+which permits executing agent-written code on the host. See the
+[validation procedure](docs/TESTING.md#real-provider-check-uses-plan-quota)
+and report the platform, CLI versions and checks actually exercised.
 
 For repeatable local reliability checks without model calls, use
 `python tools/reliability_e2e.py --repeat 3 --output .test-tmp/reliability.json`.

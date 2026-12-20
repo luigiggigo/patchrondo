@@ -1,6 +1,10 @@
-"""Check the real Claude Code and Codex CLIs end to end. Opt-in: it uses plan quota.
+"""Check Claude Code and Codex installation, versions and login.
 
-Runs the regular develop -> test -> review loop on a throwaway repository, once
+Real model calls are blocked pending verification of provider isolation.
+Neither consent flag lifts this block. The following plan applies only after
+admission and uses plan quota.
+
+The check runs the develop -> test -> review loop on a throwaway repository, once
 per pairing (Claude -> Codex and Codex -> Claude), and checks what simulated
 providers cannot: that the installed CLIs accept the adapter's arguments, that
 the developer can write inside the worktree, that the reviewer leaves it
@@ -207,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--authorize-provider-calls", action="store_true",
-                        help="Consent to real Claude/Codex calls that use your plan quota")
+                        help="Consent to quota use after admission. Real model calls are currently blocked.")
     parser.add_argument("--run-fixture-tests", action="store_true",
                         help="Consent to running the fixture's unit test on this machine against agent-written code; "
                              "without it the loop stops before the review and the reviewer is not checked")
@@ -229,7 +233,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.authorize_provider_calls:
         calls = ("up to 4 provider calls per pairing" if args.run_fixture_tests else
                  "1 developer call per pairing; the reviewer is called only with --run-fixture-tests")
-        print(f"No model calls were made. --authorize-provider-calls would run {plan} ({calls}).")
+        print("No model calls were made. Real model calls are blocked pending verification of provider isolation.")
+        print(f"Plan after admission and authorization: {plan} ({calls}).")
         return 0 if ready else 1
     if not ready:
         print("Error: a required CLI is missing or not logged in; no model calls were made.", file=sys.stderr)

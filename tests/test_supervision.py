@@ -41,7 +41,7 @@ only_windows = unittest.skipUnless(WINDOWS, "a job object exists on native Windo
 only_posix = unittest.skipUnless(os.name == "posix", "process groups are POSIX")
 SRC = str(Path(patchrondo.__file__).resolve().parent.parent)
 
-TREE = r'''import pathlib, subprocess, sys, time
+TREE = r'''import os, pathlib, subprocess, sys, time
 mode, folder = sys.argv[1], pathlib.Path(sys.argv[2])
 if mode == "mark":            # shows that it ran, at once
     (folder / "ran").write_text("yes")
@@ -57,6 +57,7 @@ elif mode == "child":
     beat = subprocess.Popen([sys.executable, __file__, "beat", str(folder)])
     (folder / "beat.pid").write_text(str(beat.pid))
 elif mode == "beat":
+    (folder / "writer.pid").write_text(str(os.getpid()))
     end = time.time() + 120
     while time.time() < end:
         (folder / "beat").write_text(repr(time.monotonic()))
@@ -315,7 +316,10 @@ class WindowsJobTests(TreeCase):
         with self.assertRaisesRegex(RuntimeError, "still active"):
             with TaskLock(self.folder / "task", force=True):
                 pass
-        self.assertEqual(job.active(), 1)
+        # A Windows venv launcher can stay alive alongside the heartbeat interpreter.
+        spawned = int((self.folder / "beat.pid").read_text())
+        writer = int((self.folder / "writer.pid").read_text())
+        self.assertEqual(job.active(), len({spawned, writer}))
         job.close()  # as when the run that holds it ends: the system stops what is in it
         self.assertTrue(stops(self.folder))
 

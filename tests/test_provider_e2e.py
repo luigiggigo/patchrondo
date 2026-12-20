@@ -82,6 +82,7 @@ class ProviderCheckTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(calls, [])
             self.assertIn("No model calls were made", out)
+            self.assertIn("Real model calls are blocked", out)
             self.assertIn(announced, out)
             self.assertEqual(list(self.root.iterdir()), [])
 

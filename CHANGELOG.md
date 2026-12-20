@@ -2,6 +2,11 @@
 
 ## 0.3.0 — Unreleased
 
+December 20, 2026 — The Windows supervision test accounts for a virtual
+environment launcher alongside the heartbeat interpreter. The provider
+check explains the live-call block in its help and discovery output.
+The roadmap places baseline evaluation before strategy and memory changes.
+
 December 20, 2026 — Added a [documentation index](docs/README.md), operational status, setup walkthroughs, diagnostic references and an offline documentation check. The user guide, architecture and validation indexes retain earlier section links.
 
 December 20, 2026 — Phase 2.5 Steps 15C.2B and 15C.2C, and the follow-up of

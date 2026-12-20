@@ -10,6 +10,90 @@
 
 [Operational status](STATUS.md) explains what works in this source. The [publication record](PUBLISHING.md) separates historical GitHub observations from package metadata. [Validation](REVIEW.md) is revision-specific.
 
+## Current priority — Phase 2.5, Step 15D
+
+The target for 0.3 is a task that both developer–reviewer pairings can
+complete with current evidence and within budget. **Live validation is
+blocked.** Measurement work can proceed with scripted providers.
+
+1. Define how to qualify a CLI for a specific platform, executable, role,
+   policy and project. Recheck effective tools if settings change.
+   Keep the default refusal for unknown or unverified combinations.
+2. Follow the [validation criteria](validation/provider-validation.md)
+   before any authenticated trial. Obtain explicit authorization for each
+   campaign and separate consent for executing fixture tests. No current
+   flag bypasses the block.
+3. On native Windows and WSL2, record CLI versions and outcomes for
+   Claude → Codex and Codex → Claude. Check developer writes, read-only
+   review, test drafting, interruption and permitted continuation. Record
+   refused or unexercised paths separately.
+4. Require a completed fixture with a passing gate, verified required
+   criteria and recorded budget use for each pairing and platform.
+   Decide which combinations qualify before considering a release.
+
+## Requirements before a 0.3 release decision
+
+- Confirm the 0.3 scope against the implementation record below. Keep
+  unfinished Evidence Engine proposals and Phase 3 outside this release.
+- Verify CI for the exact candidate commit and review applicable browser,
+  reliability, recovery, compatibility and crash/Resume checks.
+- Confirm review outcomes per criterion, RF links, live activity and agent
+  settings against named CLI versions with explicitly authorized real runs,
+  and document remaining limits. Missing live validation blocks release.
+- Review publication scanner findings and source/package contents, then make
+  an explicit version, tag and release decision. No date is assigned.
+
+## Proposal — Phase 3: measured autonomy, verified memory, Strategy Recovery
+
+Steps 01 and 02 were completed on December 20, 2026: an audit of the source,
+a gap matrix and a storage decision, in the [Phase 3 audit](phase3/audit.md).
+They change no behavior. The remaining steps are not implemented. Strategy
+Recovery, project memory and an evaluation runner do not exist in the source.
+
+| Increment | Scope | Needs a real provider |
+|---|---|---|
+| 1 — Run ledger | Provider, effective model, CLI version, run identity and retrieval references in the existing events | No |
+| 2 — Diagnosis | One mapping from the existing failure vocabularies to blocker classes; a stagnation ruling recorded without acting for tasks that did not opt in | No |
+| 3 — Evaluation Lab | Compare a baseline and candidate on the same fixtures and budgets | Only for agentic cases |
+| 4 — Strategy Recovery | Catalog, signature, selection and switch limit, off by default | To measure its value |
+| 5 — Project memory | Project-scoped memories with provenance and a write gate, off by default | To measure its value |
+| 6 — Views | Show evaluation results, strategy choices and memory sources | No |
+
+### Comparison metrics
+
+Start with the [observed cases](phase3/audit.md#5-observations). Save a
+baseline before changing strategy or enabling memory. Compare one change at
+a time on the same revisions, including held-out tasks. Report verified
+completions per task attempted, false completions against independent
+fixture expectations, regressions, stagnation, iterations, elapsed time
+and tokens per verified completion. Keep unavailable usage and ratios with
+zero denominators unknown. Scripted results measure orchestration only.
+
+### Proposed milestones
+
+| Target | Decision point |
+|---|---|
+| 0.4.0 | Run records, diagnosis and a reproducible evaluation baseline |
+| 0.5.0 | Measure Strategy Recovery against that baseline |
+| 0.6.0 | Measure memory separately and verify project isolation |
+| 1.0.0 | Review stability over repeated real workloads and supported platforms |
+
+These are planning targets. The separate 0.35 label identifies the original
+Evidence Engine proposal. Its implemented parts already inform the 0.3
+workflow. Remaining ideas have no assigned release.
+
+## Implementation record
+
+### Provider isolation and remaining work
+
+The November 26 Step 15C.1 campaign uncovered a capability issue. Step 15C.2A blocks real inference and configuration calls pending effective isolation. See the [provider assessment](validation/provider-validation.md) for the evidence and criteria for revalidation.
+
+Implemented on December 20, 2026:
+
+- Step 15C.2B: the environment check probes a Codex developer's sandbox on native Windows and offers one confirmed change of the task's access list.
+- Step 15C.2C: Claude turns are counted from the responses of the API.
+- The inventory 15C.2A asked for, without a model: Codex commands switch off plugins, connectors, delegation and web search, Claude must start with the tools of its role, and `tools/provider_inventory.py` measures both.
+
 ## 0.3.0 — Phase 1: functionally complete
 
 | Increment | Implemented scope | Code and evidence |
@@ -24,7 +108,7 @@ every platform or that authenticated providers confirmed the new formats.
 [Changelog](../CHANGELOG.md#030--unreleased) preserves each dated increment;
 [architecture](ARCHITECTURE.md#03-record-boundaries) explains the boundaries.
 
-## 0.3.0 — Next phase: Progress & Stagnation Detection
+## 0.3.0 — Phase 2.5 implementation history
 
 Phase 2.5 contributes progress detection and stagnation control to 0.3. A finding omitted by a later review still lacks individual proof of resolution. Strategy changes remain outside the implemented policy.
 
@@ -91,33 +175,6 @@ run that is ending is shown as such; the dashboard receives no process
 number. See
 [architecture section 20](ARCHITECTURE.md#task-lock-recovery-and-the-status-of-an-ending-run-step-15b3).
 
-### Provider isolation and remaining work
-
-The November 26 Step 15C.1 campaign uncovered a capability issue. Step 15C.2A blocks real inference and configuration calls pending effective isolation. See the [provider assessment](validation/provider-validation.md) for the evidence and criteria for revalidation.
-
-Implemented on December 20, 2026:
-
-- Step 15C.2B: the environment check probes a Codex developer's sandbox on native Windows and offers one confirmed change of the task's access list.
-- Step 15C.2C: Claude turns are counted from the responses of the API.
-- The inventory 15C.2A asked for, without a model: Codex commands switch off plugins, connectors, delegation and web search, Claude must start with the tools of its role, and `tools/provider_inventory.py` measures both.
-
-Open before Step 15D can close: authorized calls on Windows and WSL2 for developer, reviewer, test drafting and continuation; the rule that admits a CLI version from their result; the release decision.
-
-## Proposal — Phase 3: measured autonomy, verified memory, Strategy Recovery
-
-Steps 01 and 02 were completed on December 20, 2026: an audit of the source,
-a gap matrix and a storage decision, in the [Phase 3 audit](phase3/audit.md).
-They change no behavior. The remaining steps are not implemented. Strategy
-Recovery, project memory and an evaluation runner do not exist in the source.
-
-| Increment | Scope | Needs a real provider |
-|---|---|---|
-| 1 — Run ledger | Provider, effective model, CLI version, run identity and retrieval references in the existing events | No |
-| 2 — Diagnosis | One mapping from the existing failure vocabularies to blocker classes; a stagnation ruling recorded without acting for tasks that did not opt in | No |
-| 3 — Strategy Recovery | Catalog, signature, selection and limit, off by default | To measure its value |
-| 4 — Project memory | Typed memories with provenance and a write gate, off by default | To measure its value |
-| 5 — Evaluation and views | Repeatable comparison of a baseline and a candidate | For agentic cases |
-
 ## Separate proposal — 0.35 Evidence Engine
 
 The request called its verification runner "Phase 2, step 1". That numbering
@@ -163,18 +220,6 @@ and the other later steps. Invalidation compares states: any change to a file Gi
 does not ignore makes every check result stale. The reserved `stale` result
 stays unused: validity is not a result. No independent executor or new
 authorization is granted by this roadmap.
-
-## Requirements before a 0.3 release decision
-
-- Resolve the scope of the next phase and its relationship to the separate
-  0.35 proposal; do not mark planned functionality implemented.
-- Verify CI for the exact candidate commit and review applicable browser,
-  reliability, recovery, compatibility and crash/Resume checks.
-- Confirm review outcomes per criterion, RF links, live activity and agent
-  settings against named CLI versions with explicitly authorized real runs,
-  or document the remaining limits in the release decision.
-- Review publication scanner findings and source/package contents, then make
-  an explicit version, tag and release decision. No date is assigned.
 
 ## Research and other proposals — not approved release commitments
 

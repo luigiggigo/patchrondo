@@ -83,7 +83,7 @@ fix, defer.
 | Crash, uncertain attempt | `PRESENT` | `reconciliation.py`, `core._settle_attempts`; `test_reconciliation.py` | None | High | reuse |
 | Lock and checkpoint | `PRESENT` | `storage.TaskLock`, `storage.save_json`; `test_lock_recovery.py` | None | High | reuse |
 | External side effects | `ABSENT` | PatchRondo creates worktrees and, on request, a first local commit. It never pushes, opens a pull request or publishes; an authorization records a decision and runs nothing | No `operation_id` or `UNKNOWN_OUTCOME` is needed until an external operation exists | High | defer |
-| Choice of another strategy | `ABSENT` | `adaptive.RECOMMENDATIONS` is fixed text. A Resume starts the next iteration with the same kind of prompt | Catalog, signature of an attempt, selection, limit on switches, expected evidence | High | build (PR 3) |
+| Choice of another strategy | `ABSENT` | `adaptive.RECOMMENDATIONS` is fixed text. A Resume starts the next iteration with the same kind of prompt | Catalog, signature of an attempt, selection, limit on switches, expected evidence | High | build (PR 4) |
 | Change of provider | `ABSENT` | A task keeps its `developer` and `reviewer` | Changes cost, tools and policy. Needs a decision of the user | High | defer |
 
 ### 3.4 Memory, evaluation and interface
@@ -91,7 +91,7 @@ fix, defer.
 | Function and integration point | State | Evidence | Gap | Risk | Action |
 | --- | --- | --- | --- | --- | --- |
 | Task memory | `PRESENT` | `continuation.py`: a brief labels each fact `VERIFIED`, `OBSERVED`, `REPORTED` or `UNKNOWN` | None | Medium | reuse |
-| Project memory | `ABSENT` | No module keeps an experience across tasks | Types, write gate, states, conflicts, retrieval, switch | Medium | build (PR 4) |
+| Project memory | `ABSENT` | No module keeps an experience across tasks | Types, write gate, states, conflicts, retrieval, switch | Medium | build (PR 5) |
 | Text index | `PRESENT` | `rag.py`, SQLite FTS5 with BM25 from the standard library; `test_rag.py` | It holds project files. Memories need their own table, filters and states | Low | extend |
 | Deterministic scenarios | `PARTIAL` | `tools/reliability_e2e.py`: 7 scenarios in 2 pairings; `tools/recovery_checks.py`: mutations of protected safeguards | Pass or fail only. No case format, no baseline against candidate, no holdout | Low | extend |
 | Agentic evaluation | `ABSENT` | Real calls are blocked | Needs the provider validation that Step 15D still waits for | Low | defer |
@@ -201,11 +201,13 @@ already taken.
 2. **PR 2.** One read-only mapping from the four vocabularies to blocker
    classes, with its signal and certainty. Record the stagnation ruling for
    tasks that did not opt in, without acting on it.
-3. **PR 3.** Strategy catalog, signature, selection and limit, off by default.
-4. **PR 4.** Memory with a write gate, off by default.
-5. **PR 5.** Evaluation runner and report, then the views.
+3. **PR 3.** Evaluation runner and report. Capture the scripted baseline
+   and [comparison metrics](../ROADMAP.md#comparison-metrics) before changing behavior.
+4. **PR 4.** Strategy catalog, signature, selection and limit, off by default.
+5. **PR 5.** Project memory with a write gate, off by default.
+6. **PR 6.** Views for comparisons, strategies and memory provenance.
 
-PR 1 and PR 2 need no model. Measuring whether a strategy or a memory helps
+PRs 1–3 can run without a model. Measuring whether a strategy or a memory helps
 needs real calls, which stay blocked until Step 15D closes.
 
 ## 9. Baseline
@@ -228,6 +230,10 @@ It counts the processes of a job and expects one. In a virtual environment on
 Windows, `python.exe` starts a second process, so the count is two. It fails
 every time there and passes with the interpreter of the installation. The
 safeguard is not affected.
+
+Follow-up to this baseline: the test now counts distinct launcher and
+heartbeat writer PIDs. It still checks that the lock stays held while the
+job is active and that the heartbeat stops when the job closes.
 
 The run with safeguards removed found one that no test exercised any more: the
 last check of a resume command, which refuses a second session or a new one.
