@@ -56,7 +56,8 @@ ordinal, provider, purpose (`step` or `test_draft`), status, `lifecycle`
 `process` (`confirmed`, `running`, `unresolved`, `user_stated`, `unknown`),
 whether its effects are unknown, its continuation (mode, the attempt it
 followed, how a native resume was chosen), times, limits, usage per unit
-(`observed`, `unknown`, `not_applicable`: unknown is never 0, and a Codex
+(`observed`, `unknown`, `not_applicable`: unknown is never 0, a count of
+zero tokens is unknown unless the call started no process, and a Codex
 call never has Claude turns), charges with their basis (`observed`,
 `turn_limit`, `elapsed`, `timeout`), what it did to the files (`changed`,
 `unchanged`, `not_measured`: activity, never progress), whether its session

@@ -84,6 +84,11 @@ ledger. Checked with scripted agents only.
   when it received no count, so that usage is now unknown, also when an
   earlier version saved it. The timeline no longer shows it as *0 tokens*, nor
   does activity recorded from now on.
+- **Fixed after a second review: the Execution tab still showed those zeros.**
+  The tab, its API and the *Execution* section of the report read a count of
+  zero tokens saved by an earlier version as *0 tokens*, while *Runs* said
+  unknown. They now say unknown too. A call that started no process keeps its
+  0: it used nothing. The saved records are read as they are, not rewritten.
 - **Fixed: an abnormal number in a result could stop a run.** A cost too large
   for a float raised an error. Costs and token counts past a fixed limit are now
   left out. Without live activity, a result with a number too long for Python

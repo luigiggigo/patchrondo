@@ -2,6 +2,30 @@
 
 Start with the [provider assessment](provider-validation.md) and [known limitations](known-limitations.md). A simulated pass covers orchestration. A real-provider observation covers the tested configuration at that time. A CI run covers its own revision.
 
+## December 20, 2026 · Run ledger, a second review
+
+A second review found that the third correction below was not complete. The
+Execution tab, its API and the *Execution* section of the report still read
+a count of zero tokens saved by an earlier version as *0 tokens*, while
+*Runs* said unknown. They now say unknown too, except for a call that started
+no process. The new test failed on the sources from before this change. All
+agents were scripted. No model was asked, no login was sent and no quota was
+used.
+
+| Check | Platform | Result |
+| --- | --- | --- |
+| Whole test suite | WSL2, Python 3.12.3 | 1,725 tests: 1,684 passed, 41 skipped |
+| Execution report tests | Windows 11, Python 3.13.3 and 3.11.3 | 44 passed on each |
+| Execution Center tests | Windows 11, Python 3.13.3 | 15 passed |
+| The ten modules `tests/test_r*.py`, among them `test_recovery_checks.py` and `test_reconciliation.py` | Windows 11, Python 3.13.3 | 232 tests: 228 passed, 4 skipped |
+| Reliability scenarios, 3 repetitions | WSL2 | 42 passed |
+| Reliability scenarios, 3 repetitions | Windows 11 | 30 passed, 12 skipped (they need POSIX signals) |
+| Recovery with the real clock | WSL2 | 10 of 10 |
+| Removed safeguards noticed by the tests | WSL2 | 725 of 725 |
+| Execution scenario of the dashboard in the browser | Windows 11 | 66 of 66 |
+
+The whole suite did not run on Windows this time.
+
 ## December 20, 2026 · Run ledger, corrections after a review
 
 A review of the run ledger found four defects, all confirmed and corrected:

@@ -280,6 +280,34 @@ class AttemptTests(unittest.TestCase):
                           usage["task"]["tokens"]["calls_unknown"], usage["task_attempts_from_history"]), (11, 30, 2, 2))
         self.assertEqual(line(view["budgets"]["task"]["lines"], "provider_calls")["charged"], 3)
 
+    def test_a_token_count_of_zero_is_unknown_unless_no_process_ran(self):
+        # Codex writes zeros when it received no count, and versions before December 20, 2026 saved them as one. A call
+        # that started no process used nothing (`core._unused`): its zero is true.
+        unknown, nothing = {"availability": "unknown", "value": None}, {"availability": "observed", "value": 0}
+        review = step(opened(), phase=Phase.REVIEW, provider="codex")
+        ran = ended(review, tokens=0)
+        never = ended(review, AttemptOutcome.INTERRUPTED, termination=Termination.NOT_STARTED, tokens=0, elapsed=0)
+        for record, expected in ((ran, unknown), (never, nothing)):
+            with self.subTest(source="execution_record", termination=str(record.step.last.termination)):
+                state = state_of(record, phase="review")
+                self.assertEqual(attempt(execreport.build(state), "CX-0001")["usage"]["tokens"], expected)
+                self.assertIn("tokens unknown" if expected is unknown else "tokens 0", "\n".join(execreport.rows(state)))
+        self.assertEqual(execreport.build(state_of(ran, phase="review"))["budgets"]["usage"]["step"]["tokens"],
+                         {"observed": None, "calls_observed": 0, "calls_unknown": 1, "calls_not_applicable": 0})
+        history = [event(1, "attempt_started", phase="review", attempt="CX-0001", ordinal=1,
+                         folder="iteration-001/review/attempt-001", turn_limit=None, timeout_seconds=2700),
+                   event(2, "attempt_ended", phase="review", attempt="CX-0001", outcome="COMPLETED", termination="exited",
+                         elapsed_seconds=9, turns=None, tokens=0),
+                   event(3, "attempt_started", phase="review", attempt="CX-0002", ordinal=2,
+                         folder="iteration-001/review/attempt-002", turn_limit=None, timeout_seconds=2700),
+                   event(4, "attempt_ended", phase="review", attempt="CX-0002", outcome="INTERRUPTED",
+                         termination="not_started", elapsed_seconds=0, turns=None, tokens=0)]
+        record = dataclasses.replace(opened(), next_attempt=3)
+        view = execreport.build(state_of(step(record, iteration=2), history=history, iteration=2))
+        self.assertEqual([attempt(view, ident)["usage"]["tokens"] for ident in ("CX-0001", "CX-0002")], [unknown, nothing])
+        self.assertEqual((view["budgets"]["usage"]["task"]["tokens"]["observed"],
+                          view["budgets"]["usage"]["task"]["tokens"]["calls_unknown"]), (0, 1))
+
     def test_ids_the_history_holds_are_checked_and_an_id_the_record_never_gave_is_left_out(self):
         record = ended(step(opened()))
         history = [event(1, "attempt_started", attempt="CX-0", folder="../../state.json"),

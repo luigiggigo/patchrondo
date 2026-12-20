@@ -268,8 +268,22 @@ def _listed(logs: Iterable[Mapping]) -> list[dict]:
 
 # --- attempts -------------------------------------------------------------------------------------------------------
 
-def _usage(item: execution.Usage) -> dict:
+def _usage(item: execution.Usage, termination: str | None = None) -> dict:
+    if item.unit is execution.Unit.TOKENS and item.availability is execution.Availability.OBSERVED \
+            and _no_count(item.value, termination):
+        return {"availability": "unknown", "value": None}
     return {"availability": str(item.availability), "value": item.value}
+
+
+def _no_count(tokens, termination) -> bool:
+    """Whether `tokens`, saved for a call, is a zero that counts nothing: the call's process ran, or may have.
+
+    A CLI writes zeros when it received no count (`providers._claude_usage`,
+    `streams.CodexStream`), and versions before December 20, 2026 saved
+    Codex's as a count. Only a call that started no process used none
+    (`core._unused`). The record is read as it was saved, never rewritten.
+    """
+    return tokens == 0 and termination != "not_started"
 
 
 def _charges(item: execution.AttemptRecord) -> dict:
@@ -312,7 +326,7 @@ def _process(ended: bool | None, termination: str | None, live: bool) -> str:
 def _of_record(item: execution.AttemptRecord, told: dict, live: bool, activity: str | None, logs: list[dict]) -> dict:
     outcome = None if item.outcome is None else str(item.outcome)
     termination = None if item.termination is None else str(item.termination)
-    usage = {"claude_turns": _usage(item.turns), "tokens": _usage(item.tokens)}
+    usage = {"claude_turns": _usage(item.turns), "tokens": _usage(item.tokens, termination)}
     resume = item.resume
     return {
         "id": item.attempt_id, "number": item.number, "source": "execution_record",
@@ -393,7 +407,7 @@ def _of_history(ident: str, told: dict, state: dict, logs: list[dict]) -> dict:
     def observed(name: str, applies: bool) -> dict:
         if not applies:
             return {"availability": "not_applicable", "value": None}
-        if not ended or told.get(name) is None:
+        if not ended or told.get(name) is None or (name == "tokens" and _no_count(told[name], termination)):
             return {"availability": "unknown", "value": None}
         return {"availability": "observed", "value": told[name]}
 
