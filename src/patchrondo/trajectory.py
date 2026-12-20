@@ -18,6 +18,11 @@ a Codex call has none, which is `not_applicable` and not unknown. `cost_usd`
 is the estimate a CLI computes for a call (`providers.COST_BASIS`), never a
 bill.
 
+A call is recorded before its process exists, so that a crash cannot hide it.
+It counts among the `calls` made once something says that its process ran: its
+end, or a later run that found it gone. Until then it is `uncertain`, counted
+apart, and every sum beside it is a lower bound too.
+
 Events since December 20, 2026 name their run (`run_id`). Older ones are put
 in runs by their place, from one `run_started` to the next, and such a run is
 not `identified`. What the user did between two runs belongs to none.
@@ -31,9 +36,9 @@ end. `view` never raises for what a history contains.
 from __future__ import annotations
 
 from datetime import datetime
-import math
 
 from . import history
+from .history import COUNT_LIMIT
 
 VERSION = 1
 PROBLEMS = 100  # problems described one by one; `problem_count` is their whole number
@@ -52,7 +57,7 @@ def _text(value) -> str | None:
 
 
 def _count(value) -> int | None:
-    return value if type(value) is int and value >= 0 else None
+    return value if type(value) is int and 0 <= value <= COUNT_LIMIT else None
 
 
 def _names(value) -> list[str]:
@@ -60,10 +65,14 @@ def _names(value) -> list[str]:
 
 
 def _amount(name: str, value):
-    """A measure as an event reports it; None for anything that is not one. A cost of zero is not a report."""
-    if name != "cost_usd":
-        return _count(value)
-    return float(value) if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+    """A measure as an event reports it; None for anything that is not one.
+
+    A cost or a token count of zero is not a report: it is what a CLI writes
+    when it has none (`providers._claude_usage`, `streams.CodexStream`).
+    """
+    if name == "cost_usd":  # compared before it is converted: a float cannot hold every whole number
+        return float(value) if type(value) in (int, float) and 0 < value <= COUNT_LIMIT else None
+    return None if name == "tokens" and value == 0 else _count(value)
 
 
 def _seconds(start, end) -> int | None:
@@ -75,12 +84,18 @@ def _seconds(start, end) -> int | None:
 
 
 def _call(told: dict, provider: str | None, attempt: str | None = None) -> dict:
-    """One call of an agent: what `told`, an event's details, says of it. `started` is False when no process ran."""
-    usage = told.get("usage")
+    """One call of an agent: what `told`, an event's details, says of it.
+
+    `started` is True when a process ran, False when none did and None while
+    nothing says: only the end of a recorded call tells (`termination`).
+    """
+    usage = told.get("usage") if isinstance(told.get("usage"), dict) else {}
+    kinds = {key: value for key, value in usage.items() if _count(value) is not None}
+    termination = _text(told.get("termination"))
     return {"attempt": attempt, "provider": provider, "outcome": _text(told.get("outcome")), "failure_kind": _text(told.get("failure_kind")),
-            "started": told.get("termination") != "not_started", "ended": False,
+            "started": None if termination is None else termination != "not_started", "ended": False,
             "effective_model": _text(told.get("effective_model")),
-            "usage": {key: value for key, value in usage.items() if _count(value) is not None} if isinstance(usage, dict) else None,
+            "usage": kinds if any(kinds.values()) else None,
             **{name: _amount(name, told.get(name)) for name in MEASURES}}
 
 
@@ -115,7 +130,7 @@ class _Reader:
         self.by_id: dict[str, dict] = {}
         self.placed: dict | None = None      # the run older events are in, by their place
         self.open: dict[int, dict] = {}      # the step under way in each run (by `id` of the run; `runs` keeps it alive)
-        self.begun: set[int] = set()         # the runs whose `run_started` was read
+        self.retrying = False                # an older `recovery_retry_started`: the next run is the retry it tells of
         self.calls: dict[str, dict] = {}     # recorded attempts by ID, whatever run ends them
         self.started: set[tuple] = set()     # (role, iteration) of every step started
         self.seen: set[str] = set()
@@ -170,6 +185,9 @@ class _Reader:
 
     def read(self, event: dict) -> None:
         run = self.run_of(event)
+        retry = event["event"] == "recovery_retry_started"
+        if retry and _text(event.get("run_id")) is None:
+            self.retrying = True  # said before the run it leads to, which older events do not name
         if run is None:
             self.outside += 1
             return
@@ -182,14 +200,19 @@ class _Reader:
         key = id(run)
         if name == "run_started":
             # A supervised run starts again for each retry it waited for: one run, whose last end is its end.
-            run["retries"] += key in self.begun
-            self.begun.add(key)
             run["end"] = run["ended_at"] = None
+            if not run["identified"]:
+                run["retries"] += self.retrying
+            self.retrying = False
         elif name == "recovery_wait_started":
             run["waits"].append({"from": at, "until": None, "seconds": None})
-        elif name == "recovery_retry_started" and run["waits"] and run["waits"][-1]["until"] is None:
-            wait = run["waits"][-1]
-            wait.update(until=at, seconds=_seconds(wait["from"], at))
+        elif retry:
+            # The retry itself, never how often the run started: the first start of a supervisor may be a retry already.
+            if run["identified"]:
+                run["retries"] += 1
+            if run["waits"] and run["waits"][-1]["until"] is None:
+                wait = run["waits"][-1]
+                wait.update(until=at, seconds=_seconds(wait["from"], at))
         if name in STARTS:
             role = STARTS[name]
             step = _step(event, role, (role, number) in self.started)
@@ -203,7 +226,7 @@ class _Reader:
                                   "statuses": {status: statuses.count(status) for status in sorted(set(statuses))}})
         elif name == "attempt_started":
             self.attempt_started(event, self.open.get(key))
-        elif name == "attempt_ended":
+        elif name in ("attempt_ended", "attempt_reconciled"):
             self.attempt_ended(event)
         if name in COMPLETED or name in ("task_paused", "task_blocked", "test_draft_failed"):
             self.step_ended(event, self.open.pop(key, None))
@@ -225,8 +248,11 @@ class _Reader:
         call = self.calls.get(_text(event.get("attempt")) or "")
         if call is None:
             self.problem("END_WITHOUT_START", event)
-            return
-        call.update({**_call(event, call["provider"], call["attempt"]), "ended": True})
+        elif event["event"] == "attempt_reconciled":
+            # Its processes were found gone, so there were some. What the call used stays what its own end said, if any.
+            call.update(started=True, ended=True, outcome=_text(event.get("outcome")) or call["outcome"])
+        else:
+            call.update({**_call(event, call["provider"], call["attempt"]), "ended": True})
 
     def step_ended(self, event: dict, step: dict | None) -> None:
         told = event.get("call")
@@ -246,13 +272,19 @@ class _Reader:
                         findings=_names(event.get("finding_ids")), new_findings=_names(event.get("new_findings")))
         if isinstance(told, dict):
             # A task without an execution record: the event of the step says what its one call used.
-            step["calls"].append({**_call(told, step["provider"]), "ended": True, "outcome": step["outcome"], "failure_kind": step["reason"]})
+            step["calls"].append({**_call(told, step["provider"]), "started": True, "ended": True, "outcome": step["outcome"],
+                                  "failure_kind": step["reason"]})
         elif not step["calls"] and step["outcome"] == "completed":
-            step["calls"].append({**_call({}, step["provider"]), "ended": True, "outcome": "completed"})  # nothing reported
+            step["calls"].append({**_call({}, step["provider"]), "started": True, "ended": True, "outcome": "completed"})  # nothing reported
 
 
 def _total(calls: list[dict]) -> dict:
-    """What calls used together. A call whose process never ran used nothing and is not among them."""
+    """What the calls that were made used together.
+
+    One whose process never ran used nothing and is not among them. One that
+    nothing confirms is `uncertain`: it is not counted as made, and what it may
+    have used is in no sum.
+    """
     made = [call for call in calls if call["started"]]
     measured = {}
     for name in MEASURES:
@@ -261,7 +293,7 @@ def _total(calls: list[dict]) -> dict:
         value = sum(known) if known else None
         measured[name] = {"value": round(value, 6) if isinstance(value, float) else value, "known": len(known),
                           "unknown": len(apply) - len(known), "not_applicable": len(made) - len(apply)}
-    return {"calls": len(made), **measured}
+    return {"calls": len(made), "uncertain": sum(call["started"] is None for call in calls), **measured}
 
 
 def view(state: dict) -> dict:
@@ -313,8 +345,16 @@ def _used(total: dict) -> str:
             parts.append(f"{'cost' if name == 'cost_usd' else name} unknown")
         else:
             parts.append(shown(found["value"]) + (f" (at least; unknown for {_plural(found['unknown'], 'call')})"
-                                                  if found["unknown"] else ""))
+                                                  if found["unknown"] else " (at least)" if total["uncertain"] else ""))
     return ", ".join(parts)
+
+
+def _made(total: dict) -> str:
+    """The calls that were made and what they used, then those nothing confirms; empty when there is neither."""
+    parts = [f"{_plural(total['calls'], 'call')}, {_used(total)}"] if total["calls"] else []
+    if total["uncertain"]:
+        parts.append(f"{_plural(total['uncertain'], 'more call' if total['calls'] else 'call')} may have been made: no end is recorded")
+    return "; ".join(parts)
 
 
 def rows(state: dict) -> list[str]:
@@ -342,13 +382,12 @@ def rows(state: dict) -> list[str]:
                 + (f", {who}" if who else "") + (", started again" if step["again"] else ""),
                 f"ran on {', '.join(models)}" if models else None,
                 f"given {_plural(step['retrieved'], 'excerpt')} of the project" if step["retrieved"] is not None else None,
-                f"{_plural(total['calls'], 'call')}, {_used(total)}" if total["calls"]
-                else "no call was started" if step["calls"] else "whether it was called is not recorded",
+                _made(total) or ("no call was started" if step["calls"] else "whether it was called is not recorded"),
                 f"{outcome}{': ' + step['reason'] if step['reason'] else ''}",
                 f"findings {', '.join(step['findings'])}" if step["findings"] else None) if part))
     total = told["totals"]
-    if total["calls"]:
-        out += ["", f"All runs: {_plural(total['calls'], 'call')}, {_used(total)}."
+    if _made(total):
+        out += ["", f"All runs: {_made(total)}."
                 + (f" {_plural(told['unsettled_steps'], 'step')} ended without saying whether an agent was called."
                    if told["unsettled_steps"] else "")]
     if told["problem_count"]:

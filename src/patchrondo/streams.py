@@ -38,6 +38,7 @@ import threading
 
 from .activity import clip, redact
 from .agents import MODEL
+from .history import COUNT_LIMIT
 from .process import LineReader
 from .sessions import SEEN_LIMIT, mask
 
@@ -419,9 +420,9 @@ class CodexStream(Stream):
 
         Read from the `usage` of `turn.completed` (the fields the journal
         already shows). Observed only: a token count limits nothing and proves
-        nothing about the work.
+        nothing about the work. One past `COUNT_LIMIT` is not a count.
         """
-        return None if self.token_unreadable or not self.token_turns else self.token_total
+        return None if self.token_unreadable or not self.token_turns or self.token_total > COUNT_LIMIT else self.token_total
 
     @property
     def usage(self) -> dict | None:
@@ -449,6 +450,10 @@ class CodexStream(Stream):
             self.recognized += 1
             usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
             used = (_number(usage.get("input_tokens")), _number(usage.get("output_tokens")))
+            if used == (0, 0):
+                # What the CLI writes when it received no count: `usage_from_last_total` answers `Usage::default()`
+                # (codex-rs/exec/src/event_processor_with_jsonl_output.rs, rust-v0.160.1 and rust-v0.161.0).
+                used = (None, None)
             self.token_turns += 1
             if None in used or min(used) < 0:
                 self.token_unreadable = True

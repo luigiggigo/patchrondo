@@ -71,6 +71,7 @@ RESERVED = ("version", "id", "task_id", "event", "at", "iteration", "phase", "ru
 TEXT_LIMIT = 600  # characters of a text detail
 LIST_LIMIT = 100  # entries of a list, keys of an object, paths named in `truncated`
 KEY_LIMIT = 60    # characters of a key
+COUNT_LIMIT = 10**15  # the most an event says a call used in one unit: what an attempt record can count
 DEPTH = 3         # lists and objects inside a detail
 
 # The run this thread is working for. A thread of its own, such as a request to the dashboard, has none.

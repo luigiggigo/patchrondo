@@ -70,6 +70,25 @@ with scripted agents only.
 - Retrieval now runs before a step is recorded as started, not after.
 - Older histories are read as they are. No event was renamed or rewritten.
 
+December 20, 2026 — Follow-up of Steps 03 and 04, after a review of the run
+ledger. Checked with scripted agents only.
+
+- **Fixed: calls that may never have been made were counted.** A call is
+  recorded before its process exists. A run lost at that moment left one call
+  too many in *Runs*. It is now told apart (*1 call may have been made: no end
+  is recorded*) until its end, or a later run, says what happened. A CLI the
+  system refuses to start is not counted either.
+- **Fixed: a retry was missed** when the supervisor was started again while it
+  waited for a quota. Retries are now counted from the events that tell them.
+- **Fixed: Codex's zeros were taken for a token count.** Codex writes zeros
+  when it received no count, so that usage is now unknown, also when an
+  earlier version saved it. The timeline no longer shows it as *0 tokens*, nor
+  does activity recorded from now on.
+- **Fixed: an abnormal number in a result could stop a run.** A cost too large
+  for a float raised an error. Costs and token counts past a fixed limit are now
+  left out. Without live activity, a result with a number too long for Python
+  to read left the task *running*; it now pauses with `invalid_output`.
+
 December 20, 2026 — Phase 3, Steps 01 and 02: an [audit of the
 source](docs/phase3/audit.md) with a gap matrix, a storage decision and the
 coverage of the acceptance cases. Documentation only: no behavior changes, and

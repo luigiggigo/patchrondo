@@ -109,8 +109,8 @@ and `effort`.
 task without an execution record says it in `call`, inside the event that ends
 its step: `development_completed`, `review_completed`, `test_draft_completed`,
 `test_draft_failed`, or `task_paused` when the call failed or its step never
-completed. `call` is absent when the CLI was not found or was never asked to
-start.
+completed. `call` is absent when the CLI was not found, could not be started or
+was never asked to start: no call is claimed then.
 
 | Detail | Claude Code | Codex |
 |---|---|---|
@@ -121,13 +121,18 @@ start.
 | `elapsed_seconds` | PatchRondo's clock | PatchRondo's clock |
 
 A value is recorded only when the CLI reported it in full. Otherwise it is
-absent, or null where the field existed before. Four rules keep an unknown
-amount from being read as none:
+absent, or null where the field existed before. These rules keep an unknown
+amount from being read as none, or as a real one:
 
 - A usage in which every kind is zero, and a cost of zero, are not believed.
-  The final result of a session that crashed can carry both
+  The final result of a Claude session that crashed can carry both
   ([Anthropic's documentation](https://code.claude.com/docs/en/agent-sdk/cost-tracking),
-  read December 20, 2026).
+  read December 20, 2026). Codex writes zeros for a turn when it received no
+  count (`usage_from_last_total` in its
+  [source](https://github.com/openai/codex/blob/rust-v0.161.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs),
+  versions 0.160.1 and 0.161.0); one such turn leaves the whole call unknown.
+- An amount past what a record can count (10^15 tokens, 1,000,000 dollars) is
+  not one. It is left out, and the step goes on.
 - The cost of a resumed session is not recorded. It includes the session's
   earlier calls.
 - `cost_usd` is computed by the CLI from its own price table. It is an
@@ -143,9 +148,29 @@ the state and nothing else, and the engine does not import it. Each total has
 a `value`, the number of calls that reported it (`known`), that did not
 (`unknown`) and that it does not apply to (`not_applicable`: a Codex call has
 no turns). The `value` is null when no call reported it, and a lower bound
-while `unknown` is not zero. Time spent waiting for a quota (`waits`) is kept
-apart from the time of the calls. A history without `run_id` is split at each
-`run_started`, and the run says that it was placed by order.
+while `unknown` or `uncertain` is not zero. Time spent waiting for a quota
+(`waits`) is kept apart from the time of the calls. A history without `run_id`
+is split at each `run_started`, and the run says that it was placed by order.
+Amounts saved by an earlier version are held to the rules above.
+
+`calls` counts the calls whose process ran. `attempt_started` is saved before
+the process exists, so that a crash cannot hide a call; alone it proves
+nothing. What follows it decides:
+
+| What the history holds after `attempt_started` | The call |
+|---|---|
+| `attempt_ended` with a `termination` other than `not_started`, or `attempt_reconciled` | Made: in `calls` |
+| `attempt_ended` with `not_started` | Never made, used nothing |
+| Neither: the run was lost, or the call is still running | `uncertain`: counted apart, and what it may have used is in no sum |
+
+The next run usually settles an uncertain call
+([reconciliation](process-supervision.md)). One without an end that the user
+released stays uncertain.
+
+`retries` counts the retries the recovery made (`recovery_retry_started`),
+not how often a run started. A supervisor started again while a plan waits
+therefore has its first start counted as the retry it is. In a history without
+`run_id` the retry is the run that follows the event.
 
 `problems` lists what does not hold together: an entry that is not an event,
 an event of another task or of a newer version, an ID given twice (counted

@@ -11,6 +11,7 @@ import re
 import shutil
 
 from . import acceptance, agents, sessions, streams
+from .history import COUNT_LIMIT
 from .process import KILL_REFUSED, Launch, Result, execute, short_log, stop_refused, with_refusal
 from .storage import atomic_text
 
@@ -261,7 +262,7 @@ def _claude_subtype(final) -> str | None:
     if isinstance(final, str):
         try:
             final = json.loads(final)
-        except json.JSONDecodeError:
+        except ValueError:  # not JSON, or a number longer than Python reads
             return None
     subtype = final.get("subtype") if isinstance(final, dict) else None
     return subtype if isinstance(subtype, str) else None
@@ -272,6 +273,9 @@ def _claude_text(body: str, observed_at: datetime | None = None, stderr: str = "
         text = _claude_result(json.loads(body), observed_at, stderr)
     except json.JSONDecodeError:
         text = None
+    except ValueError as exc:
+        # JSON that holds a number longer than Python reads. Whether it is an answer or an error is not known.
+        raise AgentFailure("Claude Code returned a result that could not be read.", "invalid_output", provider="claude") from exc
     return body if text is None else text
 
 
@@ -290,7 +294,7 @@ def _claude_turns(final, counted: int | None = None, limit: int = 0) -> int | No
     if isinstance(final, str):
         try:
             final = json.loads(final)
-        except json.JSONDecodeError:
+        except ValueError:  # not JSON, or a number longer than Python reads
             return None
     turns = final.get("num_turns") if isinstance(final, dict) else None
     if type(turns) is not int or turns < 0:
@@ -312,7 +316,7 @@ def _claude_object(final) -> dict:
     if isinstance(final, str):
         try:
             final = json.loads(final)
-        except json.JSONDecodeError:
+        except ValueError:  # not JSON, or a number longer than Python reads
             return {}
     return final if isinstance(final, dict) else {}
 
@@ -325,11 +329,13 @@ def _claude_usage(final) -> dict | None:
     (https://code.claude.com/docs/en/agent-sdk/cost-tracking, read December
     20, 2026). The same page says that the final result of a session that
     crashed may carry its figures zeroed: a call that used no token at all is
-    therefore not believed, and its usage stays unknown.
+    therefore not believed, and its usage stays unknown. Nor is one past what
+    a record can count (`COUNT_LIMIT`).
     """
     usage = _claude_object(final).get("usage")
     values = {name: usage.get(name) for name in CLAUDE_USAGE} if isinstance(usage, dict) else {}
-    if not values or any(type(value) is not int or value < 0 for value in values.values()) or not any(values.values()):
+    if not values or any(type(value) is not int or value < 0 for value in values.values()) \
+            or not 0 < sum(values.values()) <= COUNT_LIMIT:
         return None
     return values
 
@@ -342,9 +348,10 @@ def _claude_cost(final) -> float | None:
     a crashed session leaves, so it is never taken for a call that was free.
     """
     cost = _claude_object(final).get("total_cost_usd")
-    if type(cost) not in (int, float) or not math.isfinite(cost) or not 0 < cost <= COST_LIMIT:
+    # Compared before it is converted: a float cannot hold every whole number JSON can, and no comparison admits a NaN.
+    if type(cost) not in (int, float) or not 0 <= cost <= COST_LIMIT:
         return None
-    return round(float(cost), 6)
+    return round(float(cost), 6) or None  # a zero, or what rounds to one, would be read as a call that was free
 
 
 class Observation:
@@ -588,9 +595,11 @@ class OfficialCLI:
                                 if stream is not None else {}),
                              **({"launch": observation.launch, **({"supervise": True} if supervision() else {})}
                                 if observation is not None and observation.launch is not None else {}))
-        except FileNotFoundError as exc:
+        except OSError as exc:
             if observation is not None:
-                observation.called = False  # there is no such program: nothing was started
+                observation.called = False  # it could not be started, or nothing says that it was: no call is claimed
+            if not isinstance(exc, FileNotFoundError):
+                raise
             raise AgentFailure(f"CLI not found: {argv[0]}. Install the official CLI and authenticate it.",
                                "configuration", provider=provider) from exc
         finally:

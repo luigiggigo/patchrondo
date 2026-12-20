@@ -1845,6 +1845,7 @@ def scenario_criteria(env: Env) -> None:
     history.append(saved, "development_completed", agent="claude", call={
         "role": "developer", "turns": 3, "tokens": 1160, "effective_model": "a-model", "cost_usd": 0.02, "cost_basis": "cli_estimate"})
     history.append(saved, "review_completed", verdict="APPROVED", call={"role": "reviewer", "tokens": 15, "cost_usd": 0})
+    history.append(saved, "attempt_ended", attempt="CX-0099", outcome="COMPLETED", termination="exited", tokens=0)  # saved by an earlier version
     saved["history"].append("not an event")
     save_json(path / "state.json", saved)
     page.click(text="Timeline", selector="[role=tab]")
@@ -1856,6 +1857,8 @@ def scenario_criteria(env: Env) -> None:
                " && qa('.timeline .event').some((e) => e.innerText.includes('a-model · 3 turns · 1,160 tokens · about $0.0200, estimated by the CLI'))", 10)
     env.check("a cost that was not reported is not shown as zero",
               page.js("qa('.timeline .event').some((e) => e.innerText.includes('15 tokens')) && !q('.timeline').innerText.includes('$0.0000')"))
+    env.check("a token count of zero saved by an earlier version is not shown as a count",
+              page.js("qa('.timeline .event').some((e) => e.innerText.includes('CX-0099')) && !/(^|[^0-9,])0 tokens/.test(q('.timeline').innerText)"))
 
     # A task from before criteria were tracked: nothing is claimed about it.
     status, old = env.api("POST", f"/api/projects/{project['id']}/tasks", {"title": "Older task", "description": "d", "developer": "claude",

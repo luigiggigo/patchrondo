@@ -2,6 +2,40 @@
 
 Start with the [provider assessment](provider-validation.md) and [known limitations](known-limitations.md). A simulated pass covers orchestration. A real-provider observation covers the tested configuration at that time. A CI run covers its own revision.
 
+## December 20, 2026 · Run ledger, corrections after a review
+
+A review of the run ledger found four defects, all confirmed and corrected:
+calls counted before their process existed, a retry missed when the supervisor
+was started again, Codex's zeros taken for a token count, and a cost no float
+can hold that raised an error. [Workflow history](../architecture/history.md#runs-and-what-their-calls-used)
+has the rules. All agents were scripted. No model was asked, no login was sent
+and no quota was used.
+
+| Check | Platform | Result |
+| --- | --- | --- |
+| Whole test suite | WSL2, Python 3.12.3 | 1,724 tests: 1,683 passed, 41 skipped |
+| Whole test suite | Windows 11, Python 3.13.3 | 1,724 tests: 1,693 passed, 30 skipped, 1 failed (below) |
+| New tests on the sources from before the corrections | Windows 11, Python 3.13.3 | Failed, as they must |
+| Reliability scenarios, 3 repetitions | WSL2 | 42 passed |
+| Reliability scenarios, 3 repetitions | Windows 11 | 30 passed, 12 skipped (they need POSIX signals) |
+| Coherence of the records at every checkpoint | WSL2 and Windows 11 | 9 passed on each |
+| Recovery with the real clock | WSL2 | 10 of 10 |
+| Removed safeguards noticed by the tests | WSL2 | 722 of 723, then corrected (below) |
+| Dashboard in the browser | Windows 11 | 508 of 508 |
+
+The failure was `test_unsafe_names_duplicates_and_links_are_refused_and_nothing_is_written`.
+It compares the whole temporary folder, where another process had just made a
+folder. The file passed alone with a temporary folder of its own (61 tests).
+
+The safeguard no test noticed rejected a cost of zero, which a second check had
+come to reject too. One check is left for both a zero and what rounds to one,
+so there are 722. After that change the whole suite ran again on WSL2, with
+the 82 protections of the four modules it could reach, all noticed. The
+other rows were not repeated: the check accepts and refuses the same costs.
+
+That Codex writes zeros when it received no count was read in its source, at
+versions 0.160.1 and 0.161.0. It has not been observed in a real call.
+
 ## December 20, 2026 · Run ledger
 
 Phase 3, Steps 03 and 04: [what the history says of each run](../architecture/history.md#runs-and-what-their-calls-used).

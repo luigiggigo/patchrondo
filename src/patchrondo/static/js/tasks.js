@@ -267,7 +267,7 @@ export function used(record) {
   const cost = record.cost_usd;
   return [typeof record.effective_model === "string" ? record.effective_model : null,
     Number.isInteger(record.turns) ? plural(record.turns, "turn") : null,
-    Number.isInteger(record.tokens) ? `${record.tokens.toLocaleString("en-US")} tokens` : null,
+    Number.isInteger(record.tokens) && record.tokens > 0 ? `${record.tokens.toLocaleString("en-US")} tokens` : null,
     Number.isFinite(cost) && cost > 0 ? `about $${cost.toFixed(4)}, estimated by the CLI` : null].filter(Boolean).join(" · ") || null;
 }
 

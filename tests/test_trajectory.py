@@ -22,7 +22,7 @@ from test_acceptance import Agents  # noqa: E402
 from test_adaptive import Scripted, WorkflowCase  # noqa: E402
 from test_attempts import Crash  # noqa: E402
 
-from patchrondo import adaptive, core, execution, history, providers, rag, recovery, report, sessions, trajectory  # noqa: E402
+from patchrondo import adaptive, core, execution, history, providers, rag, recovery, report, sessions, streams, trajectory  # noqa: E402
 from patchrondo.storage import read_json, save_json  # noqa: E402
 
 TASK = "T-0123456789ab"
@@ -118,18 +118,43 @@ class ReportedUsageTests(unittest.TestCase):
         for broken in (None, [], "x", {}, {**self.USAGE, "output_tokens": None}, {**self.USAGE, "input_tokens": -1},
                        {**self.USAGE, "input_tokens": 1.5}, {**self.USAGE, "input_tokens": True},
                        {key: value for key, value in self.USAGE.items() if key != "cache_read_input_tokens"},
-                       dict.fromkeys(CLAUDE_FIELDS, 0)):
+                       dict.fromkeys(CLAUDE_FIELDS, 0), {**self.USAGE, "output_tokens": history.COUNT_LIMIT},
+                       dict.fromkeys(CLAUDE_FIELDS, 10 ** 400)):
             with self.subTest(usage=broken):
                 self.assertIsNone(providers._claude_usage({"usage": broken}))
         for final in (None, "not json", "[]", 7):
             self.assertIsNone(providers._claude_usage(final))
 
+    def test_an_event_and_an_attempt_record_count_up_to_the_same_number(self):
+        self.assertEqual(history.COUNT_LIMIT, execution.COUNT_LIMIT)  # only a few modules may read `execution` (`test_execution`)
+
     def test_a_cost_is_a_positive_number_or_unknown(self):
         self.assertEqual(providers._claude_cost({"total_cost_usd": 0.0227824}), 0.022782)
         self.assertEqual(providers._claude_cost({"total_cost_usd": 2}), 2.0)
-        for value in (0, 0.0, -1, True, "0.02", None, float("nan"), float("inf"), 10 ** 9):
-            with self.subTest(value=value):
+        # 10 ** 400 is valid JSON and no float holds it; 1e-9 rounds to a zero.
+        for value in (0, 0.0, -1, True, "0.02", None, float("nan"), float("inf"), 10 ** 9, 10 ** 400, -10 ** 400, 1e-9):
+            with self.subTest(value=str(value)[:20]):
                 self.assertIsNone(providers._claude_cost({"total_cost_usd": value}))
+        self.assertIsNone(providers._claude_cost(json.dumps({"total_cost_usd": 10 ** 400})))
+
+    def codex(self, *turns) -> tuple:
+        """What a Codex stream with these `usage` objects, one per turn, says the call used; and what its journal shows."""
+        shown = []
+        stream = streams.CodexStream("developer", PACKAGE, lambda kind, **fields: shown.append(fields))
+        for usage in turns:
+            stream.handle({"type": "turn.completed", "usage": usage})
+        return stream.tokens, stream.usage, [(entry["input_tokens"], entry["output_tokens"]) for entry in shown]
+
+    def test_codex_usage_is_read_whole_or_not_at_all(self):
+        told = {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 5}
+        self.assertEqual(self.codex(told), (15, {"input_tokens": 10, "output_tokens": 5, "cached_input_tokens": 0}, [(10, 5)]))
+        self.assertEqual(self.codex({**told, "output_tokens": 0})[0], 10)  # one kind may be zero, as for Claude
+        # `Usage::default()`: what Codex writes when it received no count. Not a call that used nothing.
+        nothing = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+        self.assertEqual(self.codex(nothing), (None, None, [(None, None)]))
+        self.assertEqual(self.codex(told, nothing)[:2], (None, None))  # a part is not the whole
+        for broken in ({}, {"input_tokens": 3}, {**told, "input_tokens": -1}, {**told, "output_tokens": 10 ** 400}):
+            self.assertEqual(self.codex(broken)[:2], (None, None))
 
     def test_an_observation_says_only_what_it_knows(self):
         seen = providers.Observation(watch=False)
@@ -185,6 +210,49 @@ class RecordedCallTests(ReportingCase):
                 text = "\n".join(trajectory.rows(state))
                 self.assertIn("cost unknown", text)
                 self.assertNotIn("$0", text)
+
+    def test_a_cost_no_float_can_hold_never_stops_the_step(self):
+        for section in (self.EXECUTION, None):
+            with self.subTest(execution=section):
+                self.configure(execution=section)
+                task_id, path = self.task()
+                self.cli.plan({**right(), "usage": dict.fromkeys(CLAUDE_FIELDS, 10 ** 400), "cost": 10 ** 400}, APPROVES)
+                state = self.go(task_id)
+                self.assertEqual(state["status"], "done", state.get("last_error"))
+                self.assertFalse([entry for entry in state["history"] if {"usage", "cost_usd"} & {*entry, *entry.get("call", {})}
+                                  and entry.get("phase") == "develop"])
+                total = trajectory.view(read_json(path / "state.json"))["totals"]
+                self.assertEqual((total["calls"], total["cost_usd"]["known"], total["tokens"]["known"]), (2, 0, 1))
+
+    def test_a_result_that_cannot_be_read_pauses_the_task_and_is_no_answer(self):
+        # Without a stream the answer and the measures are one JSON text, and Python refuses a number this long.
+        body = '{"type": "result", "subtype": "success", "result": "done", "total_cost_usd": ' + "9" * 5000 + "}"
+        for section in (self.EXECUTION, None):
+            with self.subTest(execution=section), patch.dict("os.environ", {"PATCHRONDO_LIVE_ACTIVITY": "0"}), \
+                    patch("patchrondo.providers.execute", return_value=providers.Result(0, body, "")):
+                self.configure(execution=section)
+                state = self.go(self.task()[0])
+                self.assertEqual((state["status"], state["last_error"]["kind"], state["phase"]), ("paused", "invalid_output", "develop"))
+                self.assertNotIn("development_completed", self.events(state))
+                self.assertIsNone(trajectory.view(state)["totals"]["cost_usd"]["value"])
+
+    def test_codex_tokens_of_zero_are_not_recorded_as_a_count(self):
+        task_id, _ = self.task()
+        real = streams.CodexStream.handle
+
+        def handle(stream, obj):  # the CLI received no count for its turn
+            return real(stream, {**obj, "usage": {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}}
+                        if obj.get("type") == "turn.completed" else obj)
+
+        self.cli.plan(right(), APPROVES)
+        with patch.object(streams.CodexStream, "handle", handle):
+            state = self.go(task_id)
+        self.assertEqual(state["status"], "done", state.get("last_error"))
+        codex = self.ended(state)[1]
+        self.assertIsNone(codex["tokens"])
+        self.assertNotIn("usage", codex)
+        self.assertEqual(str(execution.load(state).step.last.tokens.availability), "unknown")
+        self.assertIn("reviewer, codex; 1 call, tokens unknown, cost unknown", "\n".join(trajectory.rows(state)))
 
     def test_a_failed_call_keeps_what_it_used(self):
         self.configure(execution={"enabled": True, "profile": "standard"})
@@ -270,6 +338,16 @@ class UnrecordedCallTests(ReportingCase):
         self.assertNotIn("call", self.named(state, "task_paused")[0])
         view = trajectory.view(state)
         self.assertEqual((view["totals"]["calls"], view["unsettled_steps"]), (0, 1))
+
+    def test_no_call_is_claimed_when_the_system_refused_to_start_the_cli(self):
+        task_id, _ = self.task()
+        with patch("patchrondo.providers.execute", side_effect=PermissionError("no right to run it")):
+            state = self.go(task_id)
+        self.assertEqual(state["status"], "paused")
+        self.assertNotIn("call", self.named(state, "task_paused")[0])
+        view = trajectory.view(state)
+        self.assertEqual((view["totals"]["calls"], view["unsettled_steps"]), (0, 1))
+        self.assertIn("whether it was called is not recorded", "\n".join(trajectory.rows(state)))
 
     def test_an_adapter_that_is_not_metered_is_called_as_before(self):
         task_id, _ = self.task()
@@ -395,6 +473,15 @@ STEP = (("run_started", {}), ("development_started", {"provider": "claude"}), ("
         ("development_completed", {}), ("task_paused", {"reason": "quota"}))
 
 
+def str_safe(value) -> str:
+    """`repr`, for values that hold whole numbers longer than Python writes in decimal."""
+    if isinstance(value, dict):
+        return repr({key: str_safe(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return repr([str_safe(item) for item in value])
+    return hex(value) if type(value) is int else repr(value)
+
+
 def codes(view: dict) -> list[str]:
     return [problem["code"] for problem in view["problems"]]
 
@@ -412,7 +499,7 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(run["end"], {"event": "task_paused", "reason": "quota"})
         step = run["steps"][0]
         self.assertEqual((step["role"], step["outcome"], step["again"], len(step["calls"])), ("developer", "completed", False, 1))
-        self.assertEqual(run["totals"], {"calls": 1, "turns": {"value": 4, "known": 1, "unknown": 0, "not_applicable": 0},
+        self.assertEqual(run["totals"], {"calls": 1, "uncertain": 0, "turns": {"value": 4, "known": 1, "unknown": 0, "not_applicable": 0},
                                          "tokens": {"value": 90, "known": 1, "unknown": 0, "not_applicable": 0},
                                          "cost_usd": {"value": 0.25, "known": 1, "unknown": 0, "not_applicable": 0},
                                          "elapsed_seconds": {"value": 12, "known": 1, "unknown": 0, "not_applicable": 0}})
@@ -445,8 +532,9 @@ class ViewTests(unittest.TestCase):
         lost = self.view(entries)
         self.assertEqual(codes(lost), ["RUN_WITHOUT_END"])
         self.assertIsNone(lost["runs"][0]["end"])
-        # The call was started and nothing says what it used: one call, all unknown.
-        self.assertEqual(lost["totals"]["tokens"], {"value": None, "known": 0, "unknown": 1, "not_applicable": 0})
+        # The call was recorded before its process existed, and nothing says that there was one: not counted as made.
+        self.assertEqual((lost["totals"]["calls"], lost["totals"]["uncertain"], lost["totals"]["tokens"]),
+                         (0, 1, {"value": None, "known": 0, "unknown": 0, "not_applicable": 0}))
         self.assertEqual(codes(self.view(entries, status="running")), [])
         again = self.view(entries + events(("run_started", {}), run=OTHER, first=4), status="running")
         self.assertEqual([(problem["code"], problem["run"]) for problem in again["problems"]], [("RUN_WITHOUT_END", 1)])
@@ -458,7 +546,44 @@ class ViewTests(unittest.TestCase):
         view = self.view(entries)
         self.assertEqual([len(run["steps"]) for run in view["runs"]], [1, 0])
         self.assertEqual(view["runs"][0]["steps"][0]["calls"][0]["outcome"], "INTERRUPTED")
-        self.assertEqual(view["totals"]["calls"], 1)
+        self.assertEqual((view["totals"]["calls"], view["totals"]["uncertain"]), (1, 0))
+
+    def test_a_call_nothing_confirms_is_told_apart_from_the_calls_made(self):
+        entries = events(*STEP[:5], ("review_started", {"provider": "codex"}), ("attempt_started", {"attempt": "CX-0002"}))
+        view = self.view(entries)
+        self.assertEqual((view["totals"]["calls"], view["totals"]["uncertain"], view["unsettled_steps"]), (1, 1, 0))
+        self.assertEqual([call["started"] for step in view["runs"][0]["steps"] for call in step["calls"]], [True, None])
+        text = "\n".join(trajectory.rows({"id": TASK, "history": entries}))
+        self.assertIn("reviewer, codex; 1 call may have been made: no end is recorded; no recorded end", text)
+        self.assertIn("All runs: 1 call, turns 4 (at least), tokens 90 (at least)", text)  # what it used, if made, is in no sum
+        self.assertIn("; 1 more call may have been made: no end is recorded.", text)
+        # An end that does not say whether a process ran confirms nothing either.
+        silent = self.view(entries + events(("attempt_ended", {"attempt": "CX-0002"}), first=50))
+        self.assertEqual((silent["totals"]["calls"], silent["totals"]["uncertain"]), (1, 1))
+
+    def test_a_call_found_gone_by_a_later_run_was_made(self):
+        for ended, used in ((None, None), ({"termination": "unverified", "outcome": "TIMED_OUT", "tokens": 70}, 70)):
+            with self.subTest(ended=ended):
+                first = events(*STEP[:3], *([("attempt_ended", {"attempt": "CX-0001", **ended})] if ended else []))
+                found = events(("run_started", {}), ("attempt_reconciled", {"attempt": "CX-0001", "outcome": "UNKNOWN"}),
+                               ("task_paused", {"reason": "attempt_reconciled"}), run=OTHER, first=20)
+                view = self.view(first + found)
+                self.assertEqual((view["totals"]["calls"], view["totals"]["uncertain"]), (1, 0))
+                self.assertEqual(view["totals"]["tokens"]["value"], used)  # its own end still says what it used
+                self.assertEqual(view["runs"][0]["steps"][0]["calls"][0]["outcome"], "UNKNOWN")
+        self.assertEqual(codes(self.view(events(("run_started", {}), ("attempt_reconciled", {"attempt": "CX-0009"}),
+                                                ("task_paused", {})))), ["END_WITHOUT_START"])
+
+    def test_amounts_saved_by_an_earlier_version_are_held_to_the_same_rules(self):
+        for told in ({"tokens": 0, "usage": {"input_tokens": 0, "output_tokens": 0}, "cost_usd": 0},
+                     {"tokens": 10 ** 400, "turns": 10 ** 400, "cost_usd": 10 ** 400}):
+            with self.subTest(told=str(told)[:40]):
+                ended = ("attempt_ended", {"attempt": "CX-0001", "outcome": "COMPLETED", "termination": "exited", **told})
+                view = self.view(events(*STEP[:3], ended, *STEP[4:]))
+                for name in ("tokens", "cost_usd", "turns"):
+                    self.assertEqual(view["totals"][name], {"value": None, "known": 0, "unknown": 1, "not_applicable": 0})
+                self.assertFalse(view["runs"][0]["steps"][0]["calls"][0]["usage"])
+                self.assertIn("tokens unknown", "\n".join(trajectory.rows({"id": TASK, "history": events(*STEP[:3], ended)})))
 
     def test_a_call_that_never_ran_used_nothing_and_is_not_a_call(self):
         entries = events(("run_started", {}), ("development_started", {}), ("attempt_started", {"attempt": "CX-0001"}),
@@ -497,22 +622,40 @@ class ViewTests(unittest.TestCase):
         self.assertEqual((run["retries"], run["end"]["event"], [wait["seconds"] for wait in run["waits"]]),
                          (1, "task_completed", [95]))
 
+    def test_a_retry_is_counted_where_it_is_told_and_not_by_how_often_a_run_started(self):
+        paused = events(("run_started", {}), ("development_started", {}), ("task_paused", {"reason": "quota"}),
+                        ("recovery_scheduled", {}), ("recovery_wait_started", {}))
+        # The supervisor was lost while it waited. The next one waits for the same plan: its first start is the retry.
+        retried = (("recovery_wait_started", {}), ("recovery_retry_started", {}), ("run_started", {}),
+                   ("development_started", {}), ("task_completed", {}))
+        view = self.view(paused + events(*retried, run=OTHER, first=20), status="done")
+        self.assertEqual([run["retries"] for run in view["runs"]], [0, 1])
+        # Asked again by the user after the plan was dropped: a run like any other.
+        view = self.view(paused + events(("recovery_cancelled", {}), *retried[2:], run=OTHER, first=20), status="done")
+        self.assertEqual([run["retries"] for run in view["runs"]], [0, 0])
+        # Older events are placed by order: the retry is the run that follows, and the wait is of the run before it.
+        view = self.view([{key: value for key, value in entry.items() if key != "run_id"}
+                          for entry in paused[:4] + events(*retried, first=20)], status="done")
+        self.assertEqual([(run["retries"], len(run["waits"])) for run in view["runs"]], [(0, 1), (1, 0)])
+
     def test_anything_in_a_history_is_read_without_raising(self):
         choice = random.Random(20261220)
-        values = [None, 0, -1, 1.5, float("nan"), True, "", "x", [], ["x", 3], {}, {"a": 1}, {"tokens": "5", "cost_usd": -3}]
+        values = [None, 0, -1, 1.5, float("nan"), float("inf"), 10 ** 400, 10 ** 4400, True, "", "x", [], ["x", 3], {}, {"a": 1},
+                  {"tokens": "5", "cost_usd": -3}, {"tokens": 10 ** 4400, "turns": 10 ** 4400, "cost_usd": 10 ** 400}]
         names = [*trajectory.STARTS, *trajectory.COMPLETED, *trajectory.ENDS, *trajectory.REQUESTS, "run_started",
-                 "attempt_started", "attempt_ended", "tests_completed", "recovery_wait_started", "recovery_retry_started"]
-        fields = ["id", "task_id", "version", "at", "iteration", "run_id", "attempt", "call", "usage", "tokens", "cost_usd",
+                 "attempt_started", "attempt_ended", "attempt_reconciled", "tests_completed", "recovery_wait_started",
+                 "recovery_retry_started"]
+        fields = ["termination", "id", "task_id", "version", "at", "iteration", "run_id", "attempt", "call", "usage", "tokens", "cost_usd",
                   "statuses", "truncated", "finding_ids", "verdict", "retrieved", "reason", "provider", "cli_version"]
         for _ in range(400):
             entries = [choice.choice([{"event": choice.choice(names), **{field: choice.choice(values) for field in
                                                                         choice.sample(fields, choice.randint(0, 9))}},
                                       choice.choice(values)]) for _ in range(choice.randint(0, 12))]
             state = {"id": choice.choice([TASK, None, 3]), "history": entries, "status": choice.choice(values)}
-            before = repr(state)
+            before = copy.deepcopy(state)
             view = trajectory.view(state)
             trajectory.rows(state)
-            self.assertEqual(repr(state), before)
+            self.assertEqual(str_safe(state), str_safe(before))
             for name in trajectory.MEASURES:
                 found = view["totals"][name]
                 self.assertEqual(found["value"] is None, found["known"] == 0, entries)
@@ -539,7 +682,7 @@ class StructureTests(unittest.TestCase):
             self.assertNotIn("trajectory", self.imported(name), name)
 
     def test_the_view_opens_starts_and_writes_nothing(self):
-        self.assertEqual(self.imported("trajectory.py"), {"annotations", "datetime", "math", "history"})
+        self.assertEqual(self.imported("trajectory.py"), {"annotations", "datetime", "COUNT_LIMIT", "history"})
         tree = ast.parse((PACKAGE / "trajectory.py").read_text(encoding="utf-8"))
         self.assertFalse([node for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                           and node.func.id in {"open", "exec", "eval", "__import__"}])
@@ -592,12 +735,26 @@ class EvaluationTests(ReportingCase):
                 view = trajectory.view({**self.saved(path), "status": "paused"})
                 self.assertEqual(codes(view), ["RUN_WITHOUT_END"])
                 self.assertIsNone(view["totals"]["cost_usd"]["value"])
-                self.assertEqual(view["totals"]["calls"] + view["unsettled_steps"], 1)
+                # Its process ran, and the history of a lost run cannot say so: told as uncertain, never as made.
+                self.assertEqual((view["totals"]["calls"], view["totals"]["uncertain"] + view["unsettled_steps"]), (0, 1))
                 if section is None:
                     self.cli.plan(right(), APPROVES)
                     done = trajectory.view(self.go(task_id))
                     self.assertEqual([run["end"] and run["end"]["event"] for run in done["runs"]], [None, "task_completed"])
                     self.assertTrue(done["runs"][1]["steps"][0]["again"])
+
+    def test_a_run_lost_before_its_call_had_a_folder_made_no_call(self):
+        task_id, path = self.task()
+        with patch("patchrondo.core.runfiles.allocate", side_effect=Crash()), self.assertRaises(Crash):
+            self.go(task_id)
+        view = trajectory.view(self.saved(path))
+        self.assertEqual((self.cli.calls, view["totals"]["calls"], view["totals"]["uncertain"]), ([], 0, 1))
+        self.cli.plan(right(), APPROVES)
+        state = self.go(task_id)  # the next run proves that nothing was started, and says so
+        self.assertEqual(state["status"], "done", state.get("last_error"))
+        view = trajectory.view(state)
+        self.assertEqual((len(self.cli.calls), view["totals"]["calls"], view["totals"]["uncertain"]), (2, 2, 0))
+        self.assertIn("no call was started", "\n".join(trajectory.rows(state)))
 
     def test_the_report_tells_the_runs_and_never_stops_a_checkpoint(self):
         task_id, path = self.task()
@@ -629,6 +786,27 @@ class EvaluationTests(ReportingCase):
         self.assertEqual(len({entry.get("run_id") for entry in state["history"]}), 1)
         self.assertEqual([step["outcome"] for step in view["runs"][0]["steps"]], ["paused", "completed", "completed"])
         self.assertNotEqual(other["history"][0]["run_id"], state["history"][0]["run_id"])
+
+    def test_a_supervisor_started_again_while_it_waited_makes_a_retry(self):
+        self.configure(execution=None)
+        task_id, _ = self.task()
+        self.cli.plan({"quota": True}, right(), APPROVES)
+        at, lost = [recovery.utcnow()], [True]
+
+        def sleep(seconds):
+            if lost.pop() if lost else False:
+                raise KeyboardInterrupt
+            at[0] += timedelta(seconds=seconds)
+
+        with patch("patchrondo.core.EnvironmentManager", return_value=self.spy):
+            waiting = recovery.supervise(self.home, task_id, auto_resume=True, clock=lambda: at[0], sleep=sleep)
+            self.assertEqual((waiting["status"], waiting["recovery"]["status"]), ("paused", "scheduled"))
+            state = recovery.supervise(self.home, task_id, auto_resume=True, clock=lambda: at[0], sleep=sleep)
+        self.assertEqual(state["status"], "done", state.get("last_error"))
+        view = trajectory.view(state)
+        self.assertEqual([run["retries"] for run in view["runs"]], [0, 1])
+        self.assertEqual(sum(run["retries"] for run in view["runs"]), len(self.named(state, "recovery_retry_started")))
+        self.assertIn("automatic retries: 1", "\n".join(trajectory.rows(state)))
 
 
 if __name__ == "__main__":
